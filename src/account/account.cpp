@@ -12,13 +12,16 @@ void Account::apply_account_update(core::Money balance,
   total_unrealized_pnl_ = total_unrealized_pnl;
   isolated_position_margin_ = isolated_position_margin;
   cross_position_margin_ = cross_position_margin;
-  // High-water mark is monotonically non-decreasing.
   if (high_water_mark > high_water_mark_) high_water_mark_ = high_water_mark;
 }
 
 void Account::upsert_position(Position p) {
   std::lock_guard<std::mutex> g(mu_);
-  positions_by_id_[p.id.value] = std::move(p);
+  if (p.is_flat()) {
+    positions_by_id_.erase(p.id.value);
+  } else {
+    positions_by_id_[p.id.value] = std::move(p);
+  }
 }
 
 void Account::erase_position(const core::PositionId& id) {
@@ -26,10 +29,33 @@ void Account::erase_position(const core::PositionId& id) {
   positions_by_id_.erase(id.value);
 }
 
+void Account::clear_positions() {
+  std::lock_guard<std::mutex> g(mu_);
+  positions_by_id_.clear();
+}
+
+Account::Snapshot Account::snapshot() const {
+  std::lock_guard<std::mutex> g(mu_);
+  Snapshot s;
+  s.balance = balance_;
+  s.unrealized_pnl = total_unrealized_pnl_;
+  s.isolated_margin = isolated_position_margin_;
+  s.cross_margin = cross_position_margin_;
+  s.high_water_mark = high_water_mark_;
+  s.equity = balance_ + total_unrealized_pnl_ + isolated_position_margin_;
+  s.free_margin = balance_ - cross_position_margin_ - isolated_position_margin_;
+  for (const auto& [_, p] : positions_by_id_) {
+    if (!p.is_flat()) {
+      ++s.open_positions;
+      const core::Price px = p.mark_price > 0 ? p.mark_price : p.entry_price;
+      s.total_exposure_notional += core::notional(px, p.quantity);
+    }
+  }
+  return s;
+}
+
 core::Money Account::equity() const {
   std::lock_guard<std::mutex> g(mu_);
-  // THE formula. Documented in CLAUDE.md and propr-docs. Never change without
-  // re-reading the platform docs and updating both.
   return balance_ + total_unrealized_pnl_ + isolated_position_margin_;
 }
 
@@ -70,6 +96,14 @@ std::optional<Position> Account::position_for(const core::Asset& asset) const {
     if (p.asset == asset && !p.is_flat()) return p;
   }
   return std::nullopt;
+}
+
+bool Account::has_open_position(std::string_view asset_base) const {
+  std::lock_guard<std::mutex> g(mu_);
+  for (const auto& [_, p] : positions_by_id_) {
+    if (!p.is_flat() && p.asset.base == asset_base) return true;
+  }
+  return false;
 }
 
 bool Account::has_margin_for(core::Money required_margin) const {

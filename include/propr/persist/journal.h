@@ -1,21 +1,24 @@
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "propr/core/types.h"
 
 namespace SQLite {
 class Database;
+class Statement;
 }  // namespace SQLite
 
 namespace propr::persist {
 
-// Append-only journal in SQLite WAL mode. Carries every Decision, Trip, Reset, Order
-// and Fill so we can reconstruct state on crash recovery.
+// Append-only SQLite WAL journal with pre-compiled prepared statements and
+// transaction batching for minimal hot-path overhead.
 class Journal {
  public:
   explicit Journal(const std::string& path);
@@ -24,8 +27,6 @@ class Journal {
   Journal(const Journal&) = delete;
   Journal& operator=(const Journal&) = delete;
 
-  // Append a journal event. `kind` should be a short stable string like
-  // "kill_switch_trip", "order_sent", "account_refetch".
   void write_event(core::Nanos at_ns, std::string_view kind, std::string_view json_payload);
 
   struct IntentRecord {
@@ -33,48 +34,51 @@ class Journal {
     std::string order_group_id;
     std::string intent_ids_json;
     std::string status;
-    core::Nanos created_at_ns;
+    core::Nanos created_at_ns{0};
     std::optional<core::Nanos> resolved_at_ns;
   };
 
-  // Write BEFORE the HTTP call. If the process crashes during the request, we restart
-  // with the same intent IDs and Propr's server-side dedup handles the retry safely.
   void write_intent(const IntentRecord& r);
   void update_intent_status(const std::string& intent_uuid,
                             const std::string& status,
                             core::Nanos resolved_at_ns);
 
+  // Batch pre-submit command event + intent row in one atomic SQLite transaction.
+  void write_issued_command(core::Nanos at_ns,
+                            const std::string& cmd_payload,
+                            const IntentRecord& rec);
+
+  // Batch post-submit execution report + intent resolution in one atomic transaction.
+  void write_execution_outcome(core::Nanos at_ns,
+                               const std::string& report_payload,
+                               const std::string& command_uuid,
+                               bool mark_sent);
+
   std::vector<IntentRecord> unresolved_intents();
 
   struct AccountSnapshot {
-    core::Nanos at_ns;
+    core::Nanos at_ns{0};
     core::Money balance{0};
     core::Money unrealized_pnl{0};
     core::Money isolated_margin{0};
     core::Money equity{0};
     core::Money high_water_mark{0};
-    std::string reason;  // "daily_reset" | "kill_switch_trip" | "manual"
+    std::string reason;
   };
 
   void write_snapshot(const AccountSnapshot& s);
   std::optional<AccountSnapshot> last_snapshot(const std::string& reason);
 
-  // Replay the last N events of any kind, newest first. For diagnostics / startup banner.
   struct ReplayEvent {
-    std::int64_t id;
-    core::Nanos at_ns;
+    std::int64_t id{0};
+    core::Nanos at_ns{0};
     std::string kind;
     std::string payload;
   };
   std::vector<ReplayEvent> tail(std::size_t n);
-
-  // Chronological scan from `since_ns` (inclusive). Used by event-sourced replay
-  // on process restart: the caller's handler interprets each kind/payload and
-  // applies it to the in-memory state.
   void replay_since(core::Nanos since_ns,
                     std::function<void(const ReplayEvent&)> handler);
 
-  // Strategy opaque-state blob persistence.
   void put_strategy_state(const std::string& name,
                           const std::vector<std::uint8_t>& blob,
                           core::Nanos at_ns);
@@ -82,6 +86,13 @@ class Journal {
 
  private:
   std::unique_ptr<SQLite::Database> db_;
+  std::unique_ptr<SQLite::Statement> stmt_event_;
+  std::unique_ptr<SQLite::Statement> stmt_intent_;
+  std::unique_ptr<SQLite::Statement> stmt_update_intent_;
+  std::unique_ptr<SQLite::Statement> stmt_snapshot_;
+  std::unique_ptr<SQLite::Statement> stmt_begin_;
+  std::unique_ptr<SQLite::Statement> stmt_commit_;
+  std::unique_ptr<SQLite::Statement> stmt_rollback_;
 };
 
 }  // namespace propr::persist

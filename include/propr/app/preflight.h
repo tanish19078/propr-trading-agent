@@ -3,32 +3,40 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace propr::app {
 
-// Ordered green-check list. Bootstrap MUST run this before transitioning
-// RECONCILING -> LIVE. First failing gate is the failure mode; we do not continue.
+// Ordered green-check list. Bootstrap runs this before transitioning
+// RECONCILING -> LIVE. Stops at the first failing gate.
 class Preflight {
  public:
   struct Gate {
     std::string name;
     std::function<bool()> check;
-    std::function<std::string()> diagnose;  // optional: extra detail on failure
+    std::function<std::string()> diagnose;
   };
-
-  void add(std::string name,
-           std::function<bool()> check,
-           std::function<std::string()> diagnose = nullptr);
 
   struct Failure {
     std::string gate;
     std::string detail;
   };
 
-  // Runs every gate in order. Returns nullopt on success.
-  // Stops at the first failure and returns its name + diagnostic.
-  std::optional<Failure> run() const;
+  void add(std::string name,
+           std::function<bool()> check,
+           std::function<std::string()> diagnose = nullptr) {
+    gates_.push_back({std::move(name), std::move(check), std::move(diagnose)});
+  }
+
+  std::optional<Failure> run() const {
+    for (const auto& g : gates_) {
+      if (!g.check()) {
+        return Failure{g.name, g.diagnose ? g.diagnose() : std::string{}};
+      }
+    }
+    return std::nullopt;
+  }
 
   const std::vector<Gate>& gates() const { return gates_; }
 

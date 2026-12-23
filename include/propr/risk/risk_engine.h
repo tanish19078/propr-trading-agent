@@ -16,14 +16,12 @@
 
 namespace propr::risk {
 
-// The single gatekeeper. Strategies emit IntentV1, this returns RiskDecisionV1.
-// When the outcome is Approve or Resize, the decision carries a signed OrderCommandV1
-// with an expiry. The OrderManager will refuse anything else.
 class RiskEngine {
  public:
   struct Config {
     int max_slippage_bps{20};
-    int command_ttl_ms{5000};   // executor rejects commands older than TTL
+    int command_ttl_ms{5000};
+    bool allow_position_stacking{false};
   };
 
   RiskEngine(const account::Account& account,
@@ -38,7 +36,6 @@ class RiskEngine {
              std::string_view hmac_secret,
              Config cfg);
 
-  // Convenience overload for callers that want defaults.
   RiskEngine(const account::Account& account,
              const account::ChallengeRules& rules,
              const app::StateMachine& sm,
@@ -59,7 +56,7 @@ class RiskEngine {
 
  private:
   schemas::v1::OrderCommandV1 build_signed_command_(
-      const schemas::v1::IntentV1& intent, core::Qty final_qty);
+      const schemas::v1::IntentV1& intent, core::Qty final_qty, core::Nanos now_ns);
 
   const account::Account& account_;
   const account::ChallengeRules& rules_;

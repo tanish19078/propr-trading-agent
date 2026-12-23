@@ -1,8 +1,10 @@
 #pragma once
 
+#include <cstddef>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -11,16 +13,27 @@
 
 namespace propr::account {
 
-// In-memory mirror of /accounts/{id}. The single source of truth on the risk path.
-// Updated from Propr WS account.updated and after every REST reconcile.
+// In-memory mirror of account state and open positions.
+// Single source of truth on the risk path.
 class Account {
  public:
+  struct Snapshot {
+    core::Money balance{0};
+    core::Money unrealized_pnl{0};
+    core::Money isolated_margin{0};
+    core::Money cross_margin{0};
+    core::Money high_water_mark{0};
+    core::Money equity{0};
+    core::Money free_margin{0};
+    core::Money total_exposure_notional{0};
+    std::size_t open_positions{0};
+  };
+
   Account() = default;
 
   void set_id(core::AccountId id) { id_ = std::move(id); }
   const core::AccountId& id() const { return id_; }
 
-  // Setters used by the WS dispatcher and the reconciler.
   void apply_account_update(core::Money balance,
                             core::Money total_unrealized_pnl,
                             core::Money isolated_position_margin,
@@ -29,12 +42,13 @@ class Account {
 
   void upsert_position(Position p);
   void erase_position(const core::PositionId& id);
+  void clear_positions();
 
-  // ─── derived state ──────────────────────────────────────────────────────────
-  // The most important formula in the project. Mirrored client-side because
-  // Propr has no equity field on /accounts.
+  // Consistent single-lock snapshot of all risk-relevant metrics.
+  Snapshot snapshot() const;
+
+  // equity = balance + total_unrealized_pnl + isolated_position_margin
   core::Money equity() const;
-
   core::Money balance() const;
   core::Money total_unrealized_pnl() const;
   core::Money isolated_position_margin() const;
@@ -43,9 +57,7 @@ class Account {
 
   std::vector<Position> open_positions() const;
   std::optional<Position> position_for(const core::Asset& asset) const;
-
-  // True if `required_margin` (in micro-USDC) fits inside `availableBalance`-proxy:
-  // balance - cross_position_margin - isolated_position_margin.
+  bool has_open_position(std::string_view asset_base) const;
   bool has_margin_for(core::Money required_margin) const;
 
  private:

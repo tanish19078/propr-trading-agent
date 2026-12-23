@@ -2,19 +2,41 @@
 
 #include <SQLiteCpp/SQLiteCpp.h>
 
+#include <filesystem>
 #include <stdexcept>
 
 #include "propr/persist/schema.h"
 
 namespace propr::persist {
 
-Journal::Journal(const std::string& path)
-    : db_(std::make_unique<SQLite::Database>(
-          path, SQLite::OPEN_READWRITE | SQLite::OPEN_CREATE)) {
+namespace {
+void exec_reset(SQLite::Statement& q) {
+  try {
+    q.exec();
+    q.reset();
+    q.clearBindings();
+  } catch (...) {
+    q.reset();
+    q.clearBindings();
+    throw;
+  }
+}
+}  // namespace
+
+Journal::Journal(const std::string& path) {
+  if (!path.empty() && path != ":memory:") {
+    const auto parent = std::filesystem::path(path).parent_path();
+    if (!parent.empty()) {
+      std::error_code ec;
+      std::filesystem::create_directories(parent, ec);
+    }
+  }
+
+  db_ = std::make_unique<SQLite::Database>(
+      path, SQLite::OPEN_READWRITE | SQLite::OPEN_CREATE);
   db_->exec(kSchemaSql);
 
-  // Use SQLite user_version as a cheap schema-version pin.
-  int v = db_->execAndGet("PRAGMA user_version").getInt();
+  const int v = db_->execAndGet("PRAGMA user_version").getInt();
   if (v == 0) {
     db_->exec("PRAGMA user_version = " + std::to_string(kSchemaVersion));
   } else if (v != kSchemaVersion) {
@@ -22,6 +44,26 @@ Journal::Journal(const std::string& path)
                              std::to_string(kSchemaVersion) + ", got " +
                              std::to_string(v) + ")");
   }
+
+  stmt_event_ = std::make_unique<SQLite::Statement>(
+      *db_, "INSERT INTO journal_events(at_ns, kind, payload) VALUES (?,?,?)");
+  stmt_intent_ = std::make_unique<SQLite::Statement>(
+      *db_,
+      "INSERT OR REPLACE INTO intents"
+      " (intent_uuid, order_group_id, intent_ids_json, status, created_at_ns, resolved_at_ns)"
+      " VALUES (?,?,?,?,?,?)");
+  stmt_update_intent_ = std::make_unique<SQLite::Statement>(
+      *db_,
+      "UPDATE intents SET status = ?, resolved_at_ns = ? WHERE intent_uuid = ?");
+  stmt_snapshot_ = std::make_unique<SQLite::Statement>(
+      *db_,
+      "INSERT OR REPLACE INTO account_snapshots"
+      " (at_ns, balance_micro, unrealized_pnl_micro, isolated_margin_micro,"
+      "  equity_micro, high_water_mark_micro, reason)"
+      " VALUES (?,?,?,?,?,?,?)");
+  stmt_begin_ = std::make_unique<SQLite::Statement>(*db_, "BEGIN IMMEDIATE");
+  stmt_commit_ = std::make_unique<SQLite::Statement>(*db_, "COMMIT");
+  stmt_rollback_ = std::make_unique<SQLite::Statement>(*db_, "ROLLBACK");
 }
 
 Journal::~Journal() = default;
@@ -29,43 +71,78 @@ Journal::~Journal() = default;
 void Journal::write_event(core::Nanos at_ns,
                           std::string_view kind,
                           std::string_view json_payload) {
-  SQLite::Statement q(*db_,
-                      "INSERT INTO journal_events(at_ns, kind, payload) VALUES (?,?,?)");
-  q.bind(1, static_cast<std::int64_t>(at_ns));
-  q.bind(2, std::string(kind));
-  q.bind(3, std::string(json_payload));
-  q.exec();
+  const std::string k(kind);
+  const std::string p(json_payload);
+  stmt_event_->bind(1, static_cast<std::int64_t>(at_ns));
+  stmt_event_->bindNoCopy(2, k);
+  stmt_event_->bindNoCopy(3, p);
+  exec_reset(*stmt_event_);
 }
 
 void Journal::write_intent(const IntentRecord& r) {
-  SQLite::Statement q(
-      *db_,
-      "INSERT OR REPLACE INTO intents"
-      " (intent_uuid, order_group_id, intent_ids_json, status, created_at_ns, resolved_at_ns)"
-      " VALUES (?,?,?,?,?,?)");
-  q.bind(1, r.intent_uuid);
-  q.bind(2, r.order_group_id);
-  q.bind(3, r.intent_ids_json);
-  q.bind(4, r.status);
-  q.bind(5, static_cast<std::int64_t>(r.created_at_ns));
+  stmt_intent_->bindNoCopy(1, r.intent_uuid);
+  stmt_intent_->bindNoCopy(2, r.order_group_id);
+  stmt_intent_->bindNoCopy(3, r.intent_ids_json);
+  stmt_intent_->bindNoCopy(4, r.status);
+  stmt_intent_->bind(5, static_cast<std::int64_t>(r.created_at_ns));
   if (r.resolved_at_ns) {
-    q.bind(6, static_cast<std::int64_t>(*r.resolved_at_ns));
+    stmt_intent_->bind(6, static_cast<std::int64_t>(*r.resolved_at_ns));
   } else {
-    q.bind(6);  // null
+    stmt_intent_->bind(6);
   }
-  q.exec();
+  exec_reset(*stmt_intent_);
 }
 
 void Journal::update_intent_status(const std::string& intent_uuid,
                                    const std::string& status,
                                    core::Nanos resolved_at_ns) {
-  SQLite::Statement q(
-      *db_,
-      "UPDATE intents SET status = ?, resolved_at_ns = ? WHERE intent_uuid = ?");
-  q.bind(1, status);
-  q.bind(2, static_cast<std::int64_t>(resolved_at_ns));
-  q.bind(3, intent_uuid);
-  q.exec();
+  stmt_update_intent_->bindNoCopy(1, status);
+  stmt_update_intent_->bind(2, static_cast<std::int64_t>(resolved_at_ns));
+  stmt_update_intent_->bindNoCopy(3, intent_uuid);
+  exec_reset(*stmt_update_intent_);
+}
+
+void Journal::write_issued_command(core::Nanos at_ns,
+                                   const std::string& cmd_payload,
+                                   const IntentRecord& rec) {
+  exec_reset(*stmt_begin_);
+  try {
+    stmt_event_->bind(1, static_cast<std::int64_t>(at_ns));
+    stmt_event_->bindNoCopy(2, "order_command");
+    stmt_event_->bindNoCopy(3, cmd_payload);
+    exec_reset(*stmt_event_);
+    write_intent(rec);
+    exec_reset(*stmt_commit_);
+  } catch (...) {
+    exec_reset(*stmt_rollback_);
+    throw;
+  }
+}
+
+void Journal::write_execution_outcome(core::Nanos at_ns,
+                                      const std::string& report_payload,
+                                      const std::string& command_uuid,
+                                      bool mark_sent) {
+  if (!mark_sent) {
+    stmt_event_->bind(1, static_cast<std::int64_t>(at_ns));
+    stmt_event_->bindNoCopy(2, "execution_report");
+    stmt_event_->bindNoCopy(3, report_payload);
+    exec_reset(*stmt_event_);
+    return;
+  }
+  static const std::string kSent = "sent";
+  exec_reset(*stmt_begin_);
+  try {
+    stmt_event_->bind(1, static_cast<std::int64_t>(at_ns));
+    stmt_event_->bindNoCopy(2, "execution_report");
+    stmt_event_->bindNoCopy(3, report_payload);
+    exec_reset(*stmt_event_);
+    update_intent_status(command_uuid, kSent, at_ns);
+    exec_reset(*stmt_commit_);
+  } catch (...) {
+    exec_reset(*stmt_rollback_);
+    throw;
+  }
 }
 
 std::vector<Journal::IntentRecord> Journal::unresolved_intents() {
@@ -87,19 +164,14 @@ std::vector<Journal::IntentRecord> Journal::unresolved_intents() {
 }
 
 void Journal::write_snapshot(const AccountSnapshot& s) {
-  SQLite::Statement q(*db_,
-                      "INSERT OR REPLACE INTO account_snapshots"
-                      " (at_ns, balance_micro, unrealized_pnl_micro, isolated_margin_micro,"
-                      "  equity_micro, high_water_mark_micro, reason)"
-                      " VALUES (?,?,?,?,?,?,?)");
-  q.bind(1, static_cast<std::int64_t>(s.at_ns));
-  q.bind(2, static_cast<std::int64_t>(s.balance));
-  q.bind(3, static_cast<std::int64_t>(s.unrealized_pnl));
-  q.bind(4, static_cast<std::int64_t>(s.isolated_margin));
-  q.bind(5, static_cast<std::int64_t>(s.equity));
-  q.bind(6, static_cast<std::int64_t>(s.high_water_mark));
-  q.bind(7, s.reason);
-  q.exec();
+  stmt_snapshot_->bind(1, static_cast<std::int64_t>(s.at_ns));
+  stmt_snapshot_->bind(2, static_cast<std::int64_t>(s.balance));
+  stmt_snapshot_->bind(3, static_cast<std::int64_t>(s.unrealized_pnl));
+  stmt_snapshot_->bind(4, static_cast<std::int64_t>(s.isolated_margin));
+  stmt_snapshot_->bind(5, static_cast<std::int64_t>(s.equity));
+  stmt_snapshot_->bind(6, static_cast<std::int64_t>(s.high_water_mark));
+  stmt_snapshot_->bindNoCopy(7, s.reason);
+  exec_reset(*stmt_snapshot_);
 }
 
 std::optional<Journal::AccountSnapshot> Journal::last_snapshot(const std::string& reason) {
@@ -137,7 +209,7 @@ std::vector<Journal::ReplayEvent> Journal::tail(std::size_t n) {
 }
 
 void Journal::replay_since(core::Nanos since_ns,
-                            std::function<void(const ReplayEvent&)> handler) {
+                           std::function<void(const ReplayEvent&)> handler) {
   SQLite::Statement q(*db_,
                       "SELECT id, at_ns, kind, payload FROM journal_events"
                       " WHERE at_ns >= ? ORDER BY id ASC");

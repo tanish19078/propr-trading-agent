@@ -2,22 +2,23 @@
 
 #include <algorithm>
 
+#include "propr/core/sha256.h"
 #include "propr/schemas/sign.h"
 
 namespace propr::risk {
 
 namespace {
-using propr::schemas::v1::IntentKindV1;
-using propr::schemas::v1::IntentV1;
-using propr::schemas::v1::OrderCommandV1;
-using propr::schemas::v1::RiskDecisionV1;
-using propr::schemas::v1::RiskOutcomeV1;
-using propr::schemas::v1::RiskReasonV1;
+using schemas::v1::IntentKindV1;
+using schemas::v1::IntentV1;
+using schemas::v1::OrderCommandV1;
+using schemas::v1::RiskDecisionV1;
+using schemas::v1::RiskOutcomeV1;
+using schemas::v1::RiskReasonV1;
 
-bool is_entry(IntentKindV1 k) {
+constexpr bool is_entry(IntentKindV1 k) noexcept {
   return k == IntentKindV1::OpenLong || k == IntentKindV1::OpenShort;
 }
-bool is_flatten_class(IntentKindV1 k) {
+constexpr bool is_flatten_class(IntentKindV1 k) noexcept {
   return k == IntentKindV1::CancelAll || k == IntentKindV1::Flatten;
 }
 }  // namespace
@@ -46,10 +47,11 @@ RiskEngine::RiskEngine(const account::Account& account,
       cfg_(cfg) {}
 
 OrderCommandV1 RiskEngine::build_signed_command_(const IntentV1& intent,
-                                                 core::Qty final_qty) {
+                                                 core::Qty final_qty,
+                                                 core::Nanos now_ns) {
   OrderCommandV1 c;
   c.command_uuid = ulid_.next();
-  c.intent_uuid = intent.intent_uuid;
+  c.intent_uuid = intent.intent_uuid.empty() ? c.command_uuid : intent.intent_uuid;
   c.order_group_id = ulid_.next();
   c.entry_intent_id = ulid_.next();
   if (intent.stop_loss_price_micro) c.stop_intent_id = ulid_.next();
@@ -59,10 +61,8 @@ OrderCommandV1 RiskEngine::build_signed_command_(const IntentV1& intent,
   c.entry_side = is_long ? "buy" : "sell";
   c.position_side = is_long ? "long" : "short";
   c.quantity_nano = final_qty;
-  // Marketable-limit: price the entry with a slippage buffer baked in.
-  const auto factor_micro = static_cast<__int128>(cfg_.max_slippage_bps);
   const __int128 buf = (static_cast<__int128>(intent.suggested_entry_price_micro) *
-                        factor_micro) /
+                        static_cast<__int128>(cfg_.max_slippage_bps)) /
                        10000;
   c.entry_limit_price_micro = is_long
                                   ? static_cast<core::Price>(
@@ -74,43 +74,33 @@ OrderCommandV1 RiskEngine::build_signed_command_(const IntentV1& intent,
   c.expected_position_delta_micro =
       core::notional(c.entry_limit_price_micro, c.quantity_nano);
   c.max_slippage_bps = cfg_.max_slippage_bps;
-  c.issued_at_ns = clock_.now_ns();
+  c.issued_at_ns = now_ns;
   c.expires_at_ns =
-      c.issued_at_ns + static_cast<core::Nanos>(cfg_.command_ttl_ms) * 1'000'000LL;
-  return schemas::sign(c, hmac_secret_);
+      now_ns + static_cast<core::Nanos>(cfg_.command_ttl_ms) * 1'000'000LL;
+  c.hmac_hex = core::hmac_sha256_hex(hmac_secret_, schemas::canonical_for_hmac(c));
+  return c;
 }
 
 RiskDecisionV1 RiskEngine::evaluate(const IntentV1& intent) {
+  const core::Nanos now_ns = clock_.now_ns();
   RiskDecisionV1 d;
   d.intent_uuid = intent.intent_uuid;
-  d.decided_at_ns = clock_.now_ns();
+  d.decided_at_ns = now_ns;
   d.outcome = RiskOutcomeV1::Reject;
 
-  // 1. State machine: only LIVE allows new entries. Flatten/CancelAll allowed in
-  //    LIVE, BLIND, and FLATTENING.
   const bool flatten_class = is_flatten_class(intent.kind);
-  if (flatten_class) {
-    if (!sm_.allows_flatten()) {
-      d.reason = RiskReasonV1::StateNotLive;
-      d.detail = std::string("state=") + app::to_string(sm_.state());
-      return d;
-    }
-  } else {
-    if (!sm_.allows_new_entries()) {
-      d.reason = RiskReasonV1::StateNotLive;
-      d.detail = std::string("state=") + app::to_string(sm_.state());
-      return d;
-    }
+  if (flatten_class ? !sm_.allows_flatten() : !sm_.allows_new_entries()) {
+    d.reason = RiskReasonV1::StateNotLive;
+    d.detail = std::string("state=") + app::to_string(sm_.state());
+    return d;
   }
 
-  // 2. Kill switch.
   if (kill_.armed() && !flatten_class) {
     d.reason = RiskReasonV1::KillSwitchArmed;
     d.detail = kill_.reason();
     return d;
   }
 
-  // 3. Rate budget.
   const auto rate_class =
       flatten_class ? RateLimiter::Class::Reserved : RateLimiter::Class::Normal;
   if (!rate_.try_take(rate_class)) {
@@ -118,63 +108,76 @@ RiskDecisionV1 RiskEngine::evaluate(const IntentV1& intent) {
     return d;
   }
 
-  // Non-entry intents bypass sizing.
   if (!is_entry(intent.kind)) {
     d.outcome = RiskOutcomeV1::Approve;
     d.reason = RiskReasonV1::Approved;
     return d;
   }
 
-  // 4. Validate geometry.
-  if (intent.quantity_nano <= 0 || intent.suggested_entry_price_micro <= 0 ||
+  // Validate entry & stop-loss geometry (stop must lie on the loss side of entry).
+  if (intent.asset_base.empty() || intent.quantity_nano <= 0 ||
+      intent.suggested_entry_price_micro <= 0 ||
       !intent.stop_loss_price_micro.has_value() || *intent.stop_loss_price_micro <= 0) {
     d.reason = RiskReasonV1::InvalidIntent;
     return d;
   }
+  const bool is_long = intent.kind == IntentKindV1::OpenLong;
+  const core::Price entry_px = intent.suggested_entry_price_micro;
+  const core::Price stop_px = *intent.stop_loss_price_micro;
+  if (is_long ? (stop_px >= entry_px) : (stop_px <= entry_px)) {
+    d.reason = RiskReasonV1::InvalidIntent;
+    d.detail = "stop_on_wrong_side";
+    return d;
+  }
 
-  // 5. Sizing.
-  const core::Money eq = account_.equity();
-  const core::Money hwm = account_.high_water_mark();
+  if (!cfg_.allow_position_stacking && account_.has_open_position(intent.asset_base)) {
+    d.reason = RiskReasonV1::InvalidIntent;
+    d.detail = "position_already_open";
+    return d;
+  }
+
+  // Single consistent snapshot read of account metrics.
+  const auto snap = account_.snapshot();
   const core::Money overall_headroom =
-      std::max<core::Money>(eq - rules_.dd_floor_from(hwm), 0);
+      std::max<core::Money>(snap.equity - rules_.dd_floor_from(snap.high_water_mark), 0);
   const core::Money daily_headroom =
       daily_snapshot_ > 0
-          ? std::max<core::Money>(eq - rules_.daily_floor_from(daily_snapshot_), 0)
+          ? std::max<core::Money>(snap.equity - rules_.daily_floor_from(daily_snapshot_), 0)
           : overall_headroom;
-  const core::Money risk_budget = sizing_.max_risk(eq, daily_headroom, overall_headroom);
+  const core::Money risk_budget =
+      sizing_.max_risk(snap.equity, daily_headroom, overall_headroom);
   if (risk_budget <= 0) {
     d.reason = RiskReasonV1::SizeClampedToZero;
     return d;
   }
-  const core::Qty max_qty = sizing_.max_qty(risk_budget,
-                                            intent.suggested_entry_price_micro,
-                                            *intent.stop_loss_price_micro);
+  const core::Qty max_qty = sizing_.max_qty(risk_budget, entry_px, stop_px);
   if (max_qty <= 0) {
     d.reason = RiskReasonV1::SizeClampedToZero;
     return d;
   }
   const core::Qty final_qty = std::min(intent.quantity_nano, max_qty);
 
-  // 6. Leverage cap (notional <= cap * equity).
+  // Leverage cap across total portfolio exposure + new order notional.
   const core::Asset asset{intent.asset_base};
-  const core::Money notional =
-      core::notional(intent.suggested_entry_price_micro, final_qty);
-  if (!leverage_.permits(asset, notional, eq)) {
+  const core::Money order_notional = core::notional(entry_px, final_qty);
+  if (!leverage_.permits(asset, snap.total_exposure_notional + order_notional, snap.equity)) {
     d.reason = RiskReasonV1::LeverageExceeded;
     return d;
   }
 
-  // 7. Margin.
-  const core::Money required_margin = notional / std::max(leverage_.max_for(asset), 1);
-  if (!account_.has_margin_for(required_margin)) {
+  // Free margin check.
+  const core::Money required_margin =
+      order_notional / std::max(leverage_.max_for(asset), 1);
+  if (snap.free_margin < required_margin) {
     d.reason = RiskReasonV1::MarginInsufficient;
     return d;
   }
 
   d.outcome = (final_qty < intent.quantity_nano) ? RiskOutcomeV1::Resize
-                                                  : RiskOutcomeV1::Approve;
+                                                 : RiskOutcomeV1::Approve;
   d.reason = RiskReasonV1::Approved;
-  d.command = build_signed_command_(intent, final_qty);
+  d.command = build_signed_command_(intent, final_qty, now_ns);
+  if (d.intent_uuid.empty()) d.intent_uuid = d.command->intent_uuid;
   return d;
 }
 

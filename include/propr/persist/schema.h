@@ -2,13 +2,14 @@
 
 namespace propr::persist {
 
-// SQLite schema. Bumped when columns change; Journal compares user_version on open
-// and refuses to run on a mismatch (alembic-style migrations come later).
 constexpr int kSchemaVersion = 1;
 
 constexpr const char* kSchemaSql = R"sql(
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
+PRAGMA temp_store = MEMORY;
+PRAGMA cache_size = -8000;
+PRAGMA mmap_size = 67108864;
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE IF NOT EXISTS journal_events (
