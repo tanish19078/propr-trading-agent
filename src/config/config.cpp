@@ -70,9 +70,6 @@ RuntimeConfig load(const std::string& path) {
     for (const auto& entry : s) {
       StrategyEntry e;
       e.name = get_or<std::string>(entry, "name", "");
-      if (e.name.empty()) {
-        e.name = get_or<std::string>(entry, "plugin_path", "");
-      }
       e.params_path = get_or<std::string>(entry, "params_path", "");
       e.risk_budget_bps = get_or<int>(entry, "risk_budget_bps", e.risk_budget_bps);
       e.enabled = get_or<bool>(entry, "enabled", true);

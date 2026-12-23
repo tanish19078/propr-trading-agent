@@ -1,17 +1,14 @@
 #pragma once
 
 #include <string>
-#include <tl/expected.hpp>
+#include <utility>
+#include <variant>
 
 namespace propr::core {
 
 struct Error {
   enum class Code {
-    NetworkError,
-    HttpError,
-    AuthError,
-    RateLimited,
-    JsonParseError,
+    ParseError,
     ConfigError,
     StateError,
     NotFound,
@@ -19,17 +16,31 @@ struct Error {
   };
   Code code{Code::Unknown};
   std::string message;
-  int http_status{0};
 };
 
+// Lightweight zero-dependency Result<T> (replaces external tl::expected).
 template <typename T>
-using Result = tl::expected<T, Error>;
+class Result {
+ public:
+  Result(T value) : storage_(std::move(value)) {}
+  Result(Error err) : storage_(std::move(err)) {}
 
-inline tl::unexpected<Error> make_error(Error::Code c, std::string msg) {
-  return tl::unexpected<Error>{Error{c, std::move(msg), 0}};
-}
-inline tl::unexpected<Error> make_http_error(int status, std::string msg) {
-  return tl::unexpected<Error>{Error{Error::Code::HttpError, std::move(msg), status}};
+  bool has_value() const noexcept { return std::holds_alternative<T>(storage_); }
+  explicit operator bool() const noexcept { return has_value(); }
+
+  T& value() { return std::get<T>(storage_); }
+  const T& value() const { return std::get<T>(storage_); }
+  T& operator*() { return value(); }
+  const T& operator*() const { return value(); }
+
+  const Error& error() const { return std::get<Error>(storage_); }
+
+ private:
+  std::variant<T, Error> storage_;
+};
+
+inline Error make_error(Error::Code c, std::string msg) {
+  return Error{c, std::move(msg)};
 }
 
 }  // namespace propr::core

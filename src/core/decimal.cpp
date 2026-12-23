@@ -20,14 +20,14 @@ Result<std::int64_t> parse_scaled(std::string_view s, int scale) {
   while (i < end && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
   while (end > i && std::isspace(static_cast<unsigned char>(s[end - 1]))) --end;
   if (i == end) {
-    return make_error(Error::Code::JsonParseError, "empty decimal string");
+    return make_error(Error::Code::ParseError, "empty decimal string");
   }
   bool negative = false;
   if (s[i] == '+' || s[i] == '-') {
     negative = (s[i] == '-');
     ++i;
     if (i == end) {
-      return make_error(Error::Code::JsonParseError, "lone sign");
+      return make_error(Error::Code::ParseError, "lone sign");
     }
   }
   std::int64_t whole = 0;
@@ -36,7 +36,7 @@ Result<std::int64_t> parse_scaled(std::string_view s, int scale) {
     seen_digit = true;
     const int d = s[i] - '0';
     if (whole > (std::numeric_limits<std::int64_t>::max() / 10) - 1) {
-      return make_error(Error::Code::JsonParseError, "decimal overflow");
+      return make_error(Error::Code::ParseError, "decimal overflow");
     }
     whole = whole * 10 + d;
     ++i;
@@ -50,7 +50,7 @@ Result<std::int64_t> parse_scaled(std::string_view s, int scale) {
       if (frac_digits < scale) {
         frac = frac * 10 + (s[i] - '0');
       } else if (s[i] != '0') {
-        return make_error(Error::Code::JsonParseError,
+        return make_error(Error::Code::ParseError,
                           "more fractional digits than scale supports");
       }
       ++frac_digits;
@@ -58,17 +58,17 @@ Result<std::int64_t> parse_scaled(std::string_view s, int scale) {
     }
   }
   if (i != end) {
-    return make_error(Error::Code::JsonParseError, "trailing junk in decimal");
+    return make_error(Error::Code::ParseError, "trailing junk in decimal");
   }
   if (!seen_digit) {
-    return make_error(Error::Code::JsonParseError, "no digits in decimal");
+    return make_error(Error::Code::ParseError, "no digits in decimal");
   }
   if (frac_digits < scale) {
     frac *= pow10(scale - frac_digits);
   }
   const __int128 product = static_cast<__int128>(whole) * pow10(scale) + frac;
   if (product > std::numeric_limits<std::int64_t>::max()) {
-    return make_error(Error::Code::JsonParseError, "decimal overflow after scale");
+    return make_error(Error::Code::ParseError, "decimal overflow after scale");
   }
   auto total = static_cast<std::int64_t>(product);
   return negative ? -total : total;

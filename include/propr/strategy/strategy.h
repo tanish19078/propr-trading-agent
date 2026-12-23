@@ -32,11 +32,10 @@ std::unique_ptr<Strategy> make_donchian();
 std::unique_ptr<Strategy> make_ma_cross();
 std::unique_ptr<Strategy> make_adaptive();
 
-// Create and initialize a built-in strategy by name ("range_mr", "momentum",
-// "donchian" / "donchian_breakout", "ma_cross", "adaptive") or legacy plugin path
-// (e.g. "build/strategies/range_mr/range_mr.so"). Returns nullptr on unknown name
-// or failed on_init(params_path).
-std::unique_ptr<Strategy> load_strategy(std::string_view name_or_path,
+// Create and initialize a built-in strategy by name ("adaptive", "momentum",
+// "donchian" / "donchian_breakout", "range_mr", "ma_cross"). Returns nullptr on
+// unknown name or failed on_init(params_path).
+std::unique_ptr<Strategy> load_strategy(std::string_view name,
                                         const std::string& params_path);
 
 }  // namespace propr::strategy

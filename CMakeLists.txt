@@ -12,6 +12,7 @@ endif()
 
 option(PROPR_WERROR "Treat warnings as errors" OFF)
 option(PROPR_NATIVE_ARCH "Enable -march=native in Release builds" ON)
+option(PROPR_LTO "Enable link-time optimization in Release builds" ON)
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   add_compile_options(
@@ -23,7 +24,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     add_compile_options(-Werror)
   endif()
   if(CMAKE_BUILD_TYPE STREQUAL "Release" AND PROPR_NATIVE_ARCH)
-    add_compile_options(-O3 -march=native)
+    add_compile_options(-O3 -march=native -fno-math-errno)
   endif()
   if(CMAKE_BUILD_TYPE STREQUAL "Debug")
     add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
@@ -41,16 +42,6 @@ find_package(yaml-cpp CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
 find_package(fmt CONFIG REQUIRED)
 find_package(GTest CONFIG REQUIRED)
-
-find_package(tl-expected CONFIG QUIET)
-if(NOT tl-expected_FOUND)
-  FetchContent_Declare(tl_expected
-    GIT_REPOSITORY https://github.com/TartanLlama/expected.git
-    GIT_TAG v1.1.0
-    GIT_SHALLOW ON)
-  set(EXPECTED_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-  FetchContent_MakeAvailable(tl_expected)
-endif()
 
 find_package(SQLiteCpp CONFIG QUIET)
 if(NOT SQLiteCpp_FOUND)
@@ -83,7 +74,6 @@ target_include_directories(propr_iface INTERFACE ${CMAKE_SOURCE_DIR}/include)
 target_link_libraries(propr_iface INTERFACE
   nlohmann_json::nlohmann_json
   fmt::fmt
-  tl::expected
   unofficial::concurrentqueue::concurrentqueue
 )
 
@@ -115,6 +105,15 @@ target_link_libraries(propr_core
 
 add_subdirectory(app)
 add_subdirectory(backtest)
+
+if(CMAKE_BUILD_TYPE STREQUAL "Release" AND PROPR_LTO)
+  include(CheckIPOSupported)
+  check_ipo_supported(RESULT PROPR_IPO_OK OUTPUT PROPR_IPO_ERR)
+  if(PROPR_IPO_OK)
+    set_target_properties(propr_core propr_agent propr_backtest
+      PROPERTIES INTERPROCEDURAL_OPTIMIZATION TRUE)
+  endif()
+endif()
 
 enable_testing()
 add_subdirectory(tests)
