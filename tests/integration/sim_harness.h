@@ -137,6 +137,7 @@ inline SimResult run_strategy_sim(const std::string& strategy_name,
   core::EventBus bus;
   core::Ulid ulid{0x12345678ULL};
   persist::Journal journal(journal_db);
+  journal.begin_batch();
 
   account::Account account;
   account::ChallengeRules rules;
@@ -230,6 +231,7 @@ inline SimResult run_strategy_sim(const std::string& strategy_name,
   }
 
   simulator.close_all_at_mark();
+  journal.commit_batch();
   res.wins = simulator.wins_emitted();
   res.max_drawdown = simulator.max_drawdown();
   res.final_equity = account.equity();

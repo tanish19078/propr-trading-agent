@@ -152,14 +152,22 @@ void ExchangeSimulator::check_brackets_(const std::string& asset, core::Price ma
 
 void ExchangeSimulator::tick(const TickV1& t) {
   std::lock_guard<std::mutex> g(mu_);
-  last_mark_[t.base] = t.mark_micro;
+  if (cached_mark_ptr_ && t.base == cached_mark_base_) {
+    *cached_mark_ptr_ = t.mark_micro;
+  } else {
+    auto [it, _] = last_mark_.insert_or_assign(t.base, t.mark_micro);
+    cached_mark_base_ = t.base;
+    cached_mark_ptr_ = &it->second;
+  }
 
   if (!pending_.empty()) release_due_fills_();
-  if (cfg_.honor_brackets && !holdings_.empty()) {
-    check_brackets_(t.base, t.mark_micro);
-  }
-  if (!holdings_.empty()) {
-    recompute_and_sync_mirror_();
+  if (active_holdings_ > 0) {
+    if (cfg_.honor_brackets) {
+      check_brackets_(t.base, t.mark_micro);
+    }
+    if (active_holdings_ > 0) {
+      recompute_and_sync_mirror_();
+    }
   }
 
   if (!cfg_.publish_snapshots) return;
@@ -227,12 +235,14 @@ ExecutionReportV1 ExchangeSimulator::apply_entry_fill_(
   const core::Money notional = core::notional(fill_price, qty);
   const core::Money fee = fee_for(notional, cfg_.taker_fee_bps);
   balance_ -= fee;
+  total_fees_ += fee;
 
   auto& h = holdings_[cmd.asset_base];
   PositionStatusV1 pos_status = PositionStatusV1::Opened;
   core::Money realized = 0;
 
   if (h.qty == 0) {
+    ++active_holdings_;
     h.side = side;
     h.qty = qty;
     h.avg_entry = fill_price;
@@ -252,7 +262,12 @@ ExecutionReportV1 ExchangeSimulator::apply_entry_fill_(
     realized = calc_pnl(h.side, h.avg_entry, fill_price, closed);
     balance_ += realized;
     ++closes_emitted_;
-    if (realized > 0) ++wins_emitted_;
+    if (realized > 0) {
+      ++wins_emitted_;
+      gross_profit_ += realized;
+    } else if (realized < 0) {
+      gross_loss_ += -realized;
+    }
     const core::Qty rem = qty - closed;
     h.qty -= closed;
     if (h.qty == 0 && rem > 0) {
@@ -263,6 +278,7 @@ ExecutionReportV1 ExchangeSimulator::apply_entry_fill_(
       h.tp = cmd.tp_price_micro;
       pos_status = PositionStatusV1::Opened;
     } else if (h.qty == 0) {
+      --active_holdings_;
       h.avg_entry = 0;
       h.stop.reset();
       h.tp.reset();
@@ -322,11 +338,18 @@ ExecutionReportV1 ExchangeSimulator::apply_close_fill_(
   const core::Money realized = calc_pnl(h.side, h.avg_entry, fill_price, close_qty);
 
   balance_ += realized - fee;
+  total_fees_ += fee;
   h.qty -= close_qty;
   ++closes_emitted_;
-  if (realized > 0) ++wins_emitted_;
+  if (realized > 0) {
+    ++wins_emitted_;
+    gross_profit_ += realized;
+  } else if (realized < 0) {
+    gross_loss_ += -realized;
+  }
 
   if (h.qty == 0) {
+    --active_holdings_;
     h.avg_entry = 0;
     h.stop.reset();
     h.tp.reset();

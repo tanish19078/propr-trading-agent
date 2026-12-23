@@ -55,6 +55,9 @@ class ExchangeSimulator final : public exec::OrderExecutor {
   core::Money balance() const;
   core::Money equity() const;
   core::Money max_drawdown() const;
+  core::Money total_fees() const { return total_fees_; }
+  core::Money gross_profit() const { return gross_profit_; }
+  core::Money gross_loss() const { return gross_loss_; }
   int fills_emitted() const { return fills_emitted_; }
   int rejections_emitted() const { return rejections_emitted_; }
   int closes_emitted() const { return closes_emitted_; }
@@ -99,11 +102,17 @@ class ExchangeSimulator final : public exec::OrderExecutor {
   std::uint64_t rng_state_;
   std::unordered_map<std::string, Holding> holdings_;
   std::unordered_map<std::string, core::Price> last_mark_;
+  std::string cached_mark_base_;
+  core::Price* cached_mark_ptr_{nullptr};
   std::vector<PendingFill> pending_;
   std::deque<schemas::v1::AccountSnapshotV1> stale_buffer_;
   core::Money balance_;
   core::Money hwm_;
   core::Money max_drawdown_{0};
+  core::Money total_fees_{0};
+  core::Money gross_profit_{0};
+  core::Money gross_loss_{0};
+  int active_holdings_{0};
   int fills_emitted_{0};
   int rejections_emitted_{0};
   int closes_emitted_{0};

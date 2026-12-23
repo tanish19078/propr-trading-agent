@@ -90,6 +90,10 @@ int main(int argc, char** argv) {
       {"low_equity_micro", s.low_equity_micro},
       {"high_water_mark_micro", s.high_water_mark_micro},
       {"max_drawdown_micro", s.max_drawdown_micro},
+      {"total_fees_micro", s.total_fees_micro},
+      {"gross_profit_micro", s.gross_profit_micro},
+      {"gross_loss_micro", s.gross_loss_micro},
+      {"profit_factor", s.profit_factor()},
   };
 
   propr::core::SystemClock wall;

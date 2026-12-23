@@ -138,6 +138,7 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
   rules.drawdown_type = "static";
 
   persist::Journal journal(rc_.journal_path.empty() ? ":memory:" : rc_.journal_path);
+  journal.begin_batch();
   account::Account account;
 
   StateMachine sm;
@@ -297,6 +298,7 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
   if (rc_.close_at_end && !ticks.empty()) {
     simulator.close_all_at_mark();
   }
+  journal.commit_batch();
   strategy->on_shutdown();
 
   const auto end_snap = account.snapshot();
@@ -313,6 +315,9 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
   sum.final_equity_micro = end_snap.equity;
   sum.high_water_mark_micro = end_snap.high_water_mark;
   sum.max_drawdown_micro = simulator.max_drawdown();
+  sum.total_fees_micro = simulator.total_fees();
+  sum.gross_profit_micro = simulator.gross_profit();
+  sum.gross_loss_micro = simulator.gross_loss();
   if (ok_out) *ok_out = true;
   return sum;
 }

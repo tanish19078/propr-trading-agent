@@ -66,7 +66,26 @@ Journal::Journal(const std::string& path) {
   stmt_rollback_ = std::make_unique<SQLite::Statement>(*db_, "ROLLBACK");
 }
 
-Journal::~Journal() = default;
+Journal::~Journal() {
+  if (in_batch_) {
+    try {
+      commit_batch();
+    } catch (...) {
+    }
+  }
+}
+
+void Journal::begin_batch() {
+  if (in_batch_) return;
+  exec_reset(*stmt_begin_);
+  in_batch_ = true;
+}
+
+void Journal::commit_batch() {
+  if (!in_batch_) return;
+  in_batch_ = false;
+  exec_reset(*stmt_commit_);
+}
 
 void Journal::write_event(core::Nanos at_ns,
                           std::string_view kind,
@@ -105,6 +124,14 @@ void Journal::update_intent_status(const std::string& intent_uuid,
 void Journal::write_issued_command(core::Nanos at_ns,
                                    const std::string& cmd_payload,
                                    const IntentRecord& rec) {
+  if (in_batch_) {
+    stmt_event_->bind(1, static_cast<std::int64_t>(at_ns));
+    stmt_event_->bindNoCopy(2, "order_command");
+    stmt_event_->bindNoCopy(3, cmd_payload);
+    exec_reset(*stmt_event_);
+    write_intent(rec);
+    return;
+  }
   exec_reset(*stmt_begin_);
   try {
     stmt_event_->bind(1, static_cast<std::int64_t>(at_ns));
@@ -123,6 +150,7 @@ void Journal::write_execution_outcome(core::Nanos at_ns,
                                       const std::string& report_payload,
                                       const std::string& command_uuid,
                                       bool mark_sent) {
+  static const std::string kSent = "sent";
   if (!mark_sent) {
     stmt_event_->bind(1, static_cast<std::int64_t>(at_ns));
     stmt_event_->bindNoCopy(2, "execution_report");
@@ -130,7 +158,14 @@ void Journal::write_execution_outcome(core::Nanos at_ns,
     exec_reset(*stmt_event_);
     return;
   }
-  static const std::string kSent = "sent";
+  if (in_batch_) {
+    stmt_event_->bind(1, static_cast<std::int64_t>(at_ns));
+    stmt_event_->bindNoCopy(2, "execution_report");
+    stmt_event_->bindNoCopy(3, report_payload);
+    exec_reset(*stmt_event_);
+    update_intent_status(command_uuid, kSent, at_ns);
+    return;
+  }
   exec_reset(*stmt_begin_);
   try {
     stmt_event_->bind(1, static_cast<std::int64_t>(at_ns));

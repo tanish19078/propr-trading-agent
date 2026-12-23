@@ -1,6 +1,8 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <span>
 #include <string>
 #include <string_view>
@@ -11,9 +13,9 @@
 
 namespace propr::strategy {
 
-// Double-mapped (mirrored) contiguous ring buffer of fixed-point marks.
-// Any slice within the active window is a SINGLE contiguous pointer range in L1 cache:
-// zero wrap-around branches, zero std::deque chunk indirection, auto-vectorizable by AVX2.
+// Double-mapped (mirrored) contiguous ring buffer of fixed-point marks with O(1)
+// cumulative prefix sums for exact integer SMA, ATR, and Kaufman Efficiency Ratio.
+// Any window slice is a single contiguous pointer range in L1 cache.
 class PriceRing {
  public:
   explicit PriceRing(std::size_t cap = 500) { reset_capacity(cap); }
@@ -21,28 +23,50 @@ class PriceRing {
   void reset_capacity(std::size_t cap) {
     if (cap == 0) cap = 1;
     if (cap == cap_) return;
-    std::vector<core::Price> next(cap * 2, 0);
     const std::size_t keep = std::min(size_, cap);
-    const core::Price* cur = data() + (size_ - keep);
-    for (std::size_t i = 0; i < keep; ++i) {
-      next[i] = cur[i];
-      if (keep == cap) next[i + cap] = cur[i];
+    std::vector<core::Price> saved(keep);
+    if (keep > 0) {
+      const core::Price* cur = data() + (size_ - keep);
+      std::copy_n(cur, keep, saved.data());
     }
-    buf_ = std::move(next);
+    buf_.assign(cap * 2, 0);
+    psum_.assign(cap * 2, 0);
+    pabs_.assign(cap * 2, 0);
     cap_ = cap;
-    size_ = keep;
-    head_ = (keep == cap) ? 0 : keep;
+    size_ = 0;
+    head_ = 0;
+    cum_sum_ = 0;
+    cum_abs_ = 0;
+    last_price_ = 0;
+    for (core::Price p : saved) push(p);
   }
 
   void push(core::Price p) noexcept {
+    const std::uint64_t diff =
+        size_ > 0
+            ? static_cast<std::uint64_t>(p >= last_price_ ? (p - last_price_)
+                                                          : (last_price_ - p))
+            : 0ULL;
+    cum_sum_ += static_cast<std::uint64_t>(p);
+    cum_abs_ += diff;
+    last_price_ = p;
+
     if (size_ < cap_) {
       buf_[size_] = p;
       buf_[size_ + cap_] = p;
+      psum_[size_] = cum_sum_;
+      psum_[size_ + cap_] = cum_sum_;
+      pabs_[size_] = cum_abs_;
+      pabs_[size_ + cap_] = cum_abs_;
       ++size_;
       if (size_ == cap_) head_ = 0;
     } else {
       buf_[head_] = p;
       buf_[head_ + cap_] = p;
+      psum_[head_] = cum_sum_;
+      psum_[head_ + cap_] = cum_sum_;
+      pabs_[head_] = cum_abs_;
+      pabs_[head_ + cap_] = cum_abs_;
       if (++head_ == cap_) head_ = 0;
     }
   }
@@ -51,7 +75,6 @@ class PriceRing {
   std::size_t capacity() const noexcept { return cap_; }
   bool empty() const noexcept { return size_ == 0; }
 
-  // Contiguous pointer to [oldest .. newest] of length size().
   const core::Price* data() const noexcept {
     return buf_.data() + (size_ < cap_ ? 0 : head_);
   }
@@ -64,11 +87,48 @@ class PriceRing {
     return {data() + (size_ - n), n};
   }
 
+  // O(1) exact integer sum of the last `n` marks (requires 1 <= n < size() or n == size()).
+  std::int64_t sum_last(std::size_t n) const noexcept {
+    if (n == 0) return 0;
+    const std::uint64_t* ps = psum_.data() + (size_ < cap_ ? 0 : head_);
+    const std::uint64_t newest = ps[size_ - 1];
+    if (n < size_) {
+      return static_cast<std::int64_t>(newest - ps[size_ - 1 - n]);
+    }
+    // Exact full-window fallback when n == size() == cap_ (no prior prefix slot).
+    if (size_ < cap_) return static_cast<std::int64_t>(newest);
+    std::int64_t sum = 0;
+    for (core::Price v : span()) sum += v;
+    return sum;
+  }
+
+  // O(1) exact integer sum of |p[i] - p[i-1]| over the last `n` steps (requires size() >= n + 1).
+  std::int64_t abs_diff_sum_last(std::size_t n) const noexcept {
+    if (n == 0 || size_ <= n) return 0;
+    const std::uint64_t* pa = pabs_.data() + (size_ < cap_ ? 0 : head_);
+    return static_cast<std::int64_t>(pa[size_ - 1] - pa[size_ - 1 - n]);
+  }
+
+  // O(1) Kaufman Efficiency Ratio over the last `n` steps: |net move| / path length in [0, 1].
+  double efficiency_ratio(std::size_t n) const noexcept {
+    if (n == 0 || size_ <= n) return 0.0;
+    const core::Price* d = data();
+    const core::Price net = d[size_ - 1] - d[size_ - 1 - n];
+    const std::int64_t abs_net = net >= 0 ? net : -net;
+    const std::int64_t path = abs_diff_sum_last(n);
+    return path > 0 ? static_cast<double>(abs_net) / static_cast<double>(path) : 0.0;
+  }
+
  private:
   std::vector<core::Price> buf_;
+  std::vector<std::uint64_t> psum_;
+  std::vector<std::uint64_t> pabs_;
   std::size_t cap_{0};
   std::size_t size_{0};
   std::size_t head_{0};
+  std::uint64_t cum_sum_{0};
+  std::uint64_t cum_abs_{0};
+  core::Price last_price_{0};
 };
 
 struct TransparentStringHash {
@@ -103,7 +163,6 @@ struct MarketSnapshot {
   core::Money overall_headroom{0};
   core::Nanos at_ns{0};
 
-  // Zero-allocation lookup/insert by string_view when key already exists.
   AssetState& asset(std::string_view base) {
     auto it = by_base.find(base);
     if (it != by_base.end()) return it->second;

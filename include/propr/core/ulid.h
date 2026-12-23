@@ -1,22 +1,26 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <mutex>
 #include <string>
 
 namespace propr::core {
 
-// Monotonic ULID generator. Thread-safe, lightweight SplitMix64 state.
+// Monotonic ULID generator. Thread-safe, lightweight SplitMix64 state,
+// with single-lock batch generation for multi-ID order brackets.
 class Ulid {
  public:
   Ulid();
   explicit Ulid(std::uint64_t seed);
 
   std::string next();
+  void next_batch(std::string* out, std::size_t count);
 
  private:
   std::uint64_t next_u64_() noexcept;
+  void fill_random_(std::array<std::uint8_t, 10>& rand) noexcept;
   static std::string encode_(std::uint64_t ts_ms,
                              const std::array<std::uint8_t, 10>& rand);
 

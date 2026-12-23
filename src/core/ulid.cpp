@@ -29,30 +29,35 @@ std::uint64_t Ulid::next_u64_() noexcept {
   return z ^ (z >> 31);
 }
 
+void Ulid::fill_random_(std::array<std::uint8_t, 10>& rand) noexcept {
+  const std::uint64_t a = next_u64_();
+  const std::uint64_t b = next_u64_();
+  std::memcpy(rand.data(), &a, 8);
+  std::memcpy(rand.data() + 8, &b, 2);
+}
+
 std::string Ulid::next() {
+  std::string out;
+  next_batch(&out, 1);
+  return out;
+}
+
+void Ulid::next_batch(std::string* out, std::size_t count) {
+  if (count == 0) return;
   std::lock_guard<std::mutex> lock(mu_);
   const std::uint64_t ts = now_ms();
-  std::array<std::uint8_t, 10> rand{};
 
-  auto fill_random = [&]() noexcept {
-    const std::uint64_t a = next_u64_();
-    const std::uint64_t b = next_u64_();
-    std::memcpy(rand.data(), &a, 8);
-    std::memcpy(rand.data() + 8, &b, 2);
-  };
-
-  if (ts == last_ts_ms_) {
-    rand = last_rand_;
-    int i = 9;
-    while (i >= 0 && ++rand[static_cast<std::size_t>(i)] == 0) --i;
-    if (i < 0) fill_random();
-  } else {
-    fill_random();
+  for (std::size_t k = 0; k < count; ++k) {
+    if (ts == last_ts_ms_) {
+      int i = 9;
+      while (i >= 0 && ++last_rand_[static_cast<std::size_t>(i)] == 0) --i;
+      if (i < 0) fill_random_(last_rand_);
+    } else {
+      last_ts_ms_ = ts;
+      fill_random_(last_rand_);
+    }
+    out[k] = encode_(ts, last_rand_);
   }
-
-  last_ts_ms_ = ts;
-  last_rand_ = rand;
-  return encode_(ts, rand);
 }
 
 std::string Ulid::encode_(std::uint64_t ts_ms,

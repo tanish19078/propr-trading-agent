@@ -84,6 +84,11 @@ class Journal {
                           core::Nanos at_ns);
   std::optional<std::vector<std::uint8_t>> get_strategy_state(const std::string& name);
 
+  // Optional outer transaction scope for high-speed offline replays/backtests.
+  // Live sessions leave batching off so every command commits atomically before submit.
+  void begin_batch();
+  void commit_batch();
+
  private:
   std::unique_ptr<SQLite::Database> db_;
   std::unique_ptr<SQLite::Statement> stmt_event_;
@@ -93,6 +98,7 @@ class Journal {
   std::unique_ptr<SQLite::Statement> stmt_begin_;
   std::unique_ptr<SQLite::Statement> stmt_commit_;
   std::unique_ptr<SQLite::Statement> stmt_rollback_;
+  bool in_batch_{false};
 };
 
 }  // namespace propr::persist

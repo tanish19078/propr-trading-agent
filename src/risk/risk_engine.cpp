@@ -2,7 +2,6 @@
 
 #include <algorithm>
 
-#include "propr/core/sha256.h"
 #include "propr/schemas/sign.h"
 
 namespace propr::risk {
@@ -49,13 +48,20 @@ RiskEngine::RiskEngine(const account::Account& account,
 OrderCommandV1 RiskEngine::build_signed_command_(const IntentV1& intent,
                                                  core::Qty final_qty,
                                                  core::Nanos now_ns) {
+  const bool has_stop = intent.stop_loss_price_micro.has_value();
+  const bool has_tp = intent.take_profit_price_micro.has_value();
+  const std::size_t id_count = 3 + (has_stop ? 1 : 0) + (has_tp ? 1 : 0);
+  std::string ids[5];
+  ulid_.next_batch(ids, id_count);
+
   OrderCommandV1 c;
-  c.command_uuid = ulid_.next();
+  c.command_uuid = std::move(ids[0]);
   c.intent_uuid = intent.intent_uuid.empty() ? c.command_uuid : intent.intent_uuid;
-  c.order_group_id = ulid_.next();
-  c.entry_intent_id = ulid_.next();
-  if (intent.stop_loss_price_micro) c.stop_intent_id = ulid_.next();
-  if (intent.take_profit_price_micro) c.tp_intent_id = ulid_.next();
+  c.order_group_id = std::move(ids[1]);
+  c.entry_intent_id = std::move(ids[2]);
+  std::size_t idx = 3;
+  if (has_stop) c.stop_intent_id = std::move(ids[idx++]);
+  if (has_tp) c.tp_intent_id = std::move(ids[idx++]);
   c.asset_base = intent.asset_base;
   const bool is_long = intent.kind == IntentKindV1::OpenLong;
   c.entry_side = is_long ? "buy" : "sell";
@@ -77,8 +83,7 @@ OrderCommandV1 RiskEngine::build_signed_command_(const IntentV1& intent,
   c.issued_at_ns = now_ns;
   c.expires_at_ns =
       now_ns + static_cast<core::Nanos>(cfg_.command_ttl_ms) * 1'000'000LL;
-  c.hmac_hex = core::hmac_sha256_hex(hmac_secret_, schemas::canonical_for_hmac(c));
-  return c;
+  return schemas::sign(c, hmac_secret_);
 }
 
 RiskDecisionV1 RiskEngine::evaluate(const IntentV1& intent) {

@@ -51,6 +51,15 @@ class SimRunner {
     core::Money low_equity_micro{0};
     core::Money high_water_mark_micro{0};
     core::Money max_drawdown_micro{0};
+    core::Money total_fees_micro{0};
+    core::Money gross_profit_micro{0};
+    core::Money gross_loss_micro{0};
+
+    double profit_factor() const noexcept {
+      if (gross_loss_micro <= 0) return gross_profit_micro > 0 ? 99.0 : 0.0;
+      return static_cast<double>(gross_profit_micro) /
+             static_cast<double>(gross_loss_micro);
+    }
   };
 
   SimRunner(config::RuntimeConfig cfg, Config rc);
