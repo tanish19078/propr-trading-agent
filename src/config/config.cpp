@@ -15,38 +15,19 @@ T get_or(const YAML::Node& n, const char* key, T def) {
 }
 }  // namespace
 
-const ProfileEndpoints& RuntimeConfig::active() const {
-  auto it = profiles.find(profile);
-  if (it != profiles.end()) return it->second;
-  it = profiles.find("beta");
-  if (it != profiles.end()) return it->second;
-  static const ProfileEndpoints fallback{
-      "https://api.beta.propr.xyz/v1",
-      "wss://api.beta.propr.xyz/ws",
-      "wss://api.hyperliquid.xyz/ws",
-  };
-  return fallback;
-}
-
 RuntimeConfig load(const std::string& path) {
   YAML::Node root = YAML::LoadFile(path);
   RuntimeConfig cfg;
 
-  cfg.profile = get_or<std::string>(root, "profile", "beta");
-  if (const char* env = std::getenv("PROPR_PROFILE"); env && *env) {
-    cfg.profile = env;
-  }
-
-  if (auto ps = root["profiles"]) {
-    for (auto it = ps.begin(); it != ps.end(); ++it) {
-      const std::string name = it->first.as<std::string>();
-      const auto& v = it->second;
-      ProfileEndpoints e;
-      e.rest_base = get_or<std::string>(v, "rest_base", "");
-      e.propr_ws = get_or<std::string>(v, "propr_ws", "");
-      e.hyperliquid_ws = get_or<std::string>(v, "hyperliquid_ws", "");
-      cfg.profiles[name] = e;
-    }
+  if (auto r = root["rules"]) {
+    cfg.rules.initial_balance =
+        core::usdc(get_or<double>(r, "initial_balance_usdc", 5000.0));
+    cfg.rules.profit_target =
+        core::usdc(get_or<double>(r, "profit_target_usdc", 500.0));
+    cfg.rules.max_overall_dd =
+        core::usdc(get_or<double>(r, "max_overall_dd_usdc", 300.0));
+    cfg.rules.max_daily_loss =
+        core::usdc(get_or<double>(r, "max_daily_loss_usdc", 200.0));
   }
 
   if (auto lim = root["limits"]) {
@@ -60,16 +41,16 @@ RuntimeConfig load(const std::string& path) {
         lim, "max_daily_headroom_use_bps", cfg.limits.max_daily_headroom_use_bps);
     cfg.limits.max_overall_headroom_use_bps = get_or<int>(
         lim, "max_overall_headroom_use_bps", cfg.limits.max_overall_headroom_use_bps);
-    cfg.limits.floating_loss_trip_bps = get_or<int>(
-        lim, "floating_loss_trip_bps", cfg.limits.floating_loss_trip_bps);
+    cfg.limits.floating_loss_trip_bps =
+        get_or<int>(lim, "floating_loss_trip_bps", cfg.limits.floating_loss_trip_bps);
     cfg.limits.daily_loss_trip_bps =
         get_or<int>(lim, "daily_loss_trip_bps", cfg.limits.daily_loss_trip_bps);
     cfg.limits.max_leverage_btc_eth =
         get_or<int>(lim, "max_leverage_btc_eth", cfg.limits.max_leverage_btc_eth);
     cfg.limits.max_leverage_other_crypto = get_or<int>(
         lim, "max_leverage_other_crypto", cfg.limits.max_leverage_other_crypto);
-    cfg.limits.ws_blind_mode_after_ms = get_or<int>(
-        lim, "ws_blind_mode_after_ms", cfg.limits.ws_blind_mode_after_ms);
+    cfg.limits.ws_blind_mode_after_ms =
+        get_or<int>(lim, "ws_blind_mode_after_ms", cfg.limits.ws_blind_mode_after_ms);
     cfg.limits.slippage_buffer_bps =
         get_or<int>(lim, "slippage_buffer_bps", cfg.limits.slippage_buffer_bps);
   }
@@ -77,20 +58,20 @@ RuntimeConfig load(const std::string& path) {
   if (auto p = root["paths"]) {
     cfg.paths.log_path = get_or<std::string>(p, "log_path", cfg.paths.log_path);
     cfg.paths.journal_path = get_or<std::string>(p, "journal_path", cfg.paths.journal_path);
-    cfg.paths.strategies_dir =
-        get_or<std::string>(p, "strategies_dir", cfg.paths.strategies_dir);
   }
 
   if (auto s = root["strategies"]; s && s.IsSequence()) {
     for (const auto& entry : s) {
       StrategyEntry e;
       e.name = get_or<std::string>(entry, "name", "");
-      e.plugin_path = get_or<std::string>(entry, "plugin_path", "");
+      if (e.name.empty()) {
+        e.name = get_or<std::string>(entry, "plugin_path", "");
+      }
       e.params_path = get_or<std::string>(entry, "params_path", "");
       e.risk_budget_bps = get_or<int>(entry, "risk_budget_bps", e.risk_budget_bps);
       e.enabled = get_or<bool>(entry, "enabled", true);
-      if (e.name.empty() || e.plugin_path.empty()) {
-        throw std::runtime_error("strategy entry missing name or plugin_path");
+      if (e.name.empty()) {
+        throw std::runtime_error("strategy entry missing name");
       }
       cfg.strategies.push_back(std::move(e));
     }
@@ -100,8 +81,6 @@ RuntimeConfig load(const std::string& path) {
   if (const char* env = std::getenv("PROPR_HMAC_SECRET"); env && *env) {
     cfg.hmac_secret = env;
   }
-  cfg.challenge_attempt_id =
-      get_or<std::string>(root, "challenge_attempt_id", std::string{});
 
   return cfg;
 }

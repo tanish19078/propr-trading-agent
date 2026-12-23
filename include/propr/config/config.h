@@ -2,15 +2,17 @@
 
 #include <cstdint>
 #include <string>
-#include <unordered_map>
 #include <vector>
+
+#include "propr/core/types.h"
 
 namespace propr::config {
 
-struct ProfileEndpoints {
-  std::string rest_base;
-  std::string propr_ws;
-  std::string hyperliquid_ws;
+struct AccountRulesConfig {
+  core::Money initial_balance{core::usdc(5000)};
+  core::Money profit_target{core::usdc(500)};
+  core::Money max_overall_dd{core::usdc(300)};
+  core::Money max_daily_loss{core::usdc(200)};
 };
 
 struct LimitsConfig {
@@ -23,40 +25,30 @@ struct LimitsConfig {
   int daily_loss_trip_bps{7000};
   int max_leverage_btc_eth{3};
   int max_leverage_other_crypto{2};
-  int ws_blind_mode_after_ms{5000};
+  int ws_blind_mode_after_ms{10000};
   int slippage_buffer_bps{20};
 };
 
 struct PathsConfig {
   std::string log_path{"logs/agent.jsonl"};
   std::string journal_path{"logs/journal.db"};
-  std::string strategies_dir{"build/strategies"};
 };
 
 struct StrategyEntry {
   std::string name;
-  std::string plugin_path;
   std::string params_path;
   int risk_budget_bps{10000};
   bool enabled{true};
 };
 
 struct RuntimeConfig {
-  std::string profile{"beta"};
-  std::unordered_map<std::string, ProfileEndpoints> profiles;
+  AccountRulesConfig rules;
   LimitsConfig limits;
   PathsConfig paths;
   std::vector<StrategyEntry> strategies;
   std::string hmac_secret;
-  std::string challenge_attempt_id;
-
-  // Resolve the active profile's endpoints. Falls back to a sensible default
-  // pointing at beta if the chosen profile is missing.
-  const ProfileEndpoints& active() const;
 };
 
-// Loads the YAML file. If the env var PROPR_PROFILE is set, it overrides the
-// `profile` field. If PROPR_HMAC_SECRET is set, it overrides hmac_secret.
 RuntimeConfig load(const std::string& path);
 
 }  // namespace propr::config
