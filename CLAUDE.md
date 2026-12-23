@@ -34,13 +34,16 @@ Never reorder fields in `schemas/sign.cpp::canonical_for_hmac` without bumping `
 MarketTicks / Feed  -->  EventBus (lock-free MPSC + event-driven wait_and_drain)
                               |
                               v
-                        Strategy (built-in static registry, PriceRing L1 buffer)
+                        Strategy (built-in static registry, O(1) prefix-sum PriceRing)
+                          ├── adaptive (ER regime router: momentum / range_mr / flat)
+                          └── momentum | donchian | range_mr | ma_cross
                           -> emits IntentV1 (never orders)
                               |
                               v
                         RiskEngine (StateMachine, KillSwitch, RateLimiter,
                                     stop-side geometry, single-position guard,
-                                    headroom sizing, total-exposure leverage cap)
+                                    fee/slippage-aware headroom SizingPolicy,
+                                    total-exposure LeverageCap, stack-buffer HMAC)
                           -> emits RiskDecisionV1 with HMAC-signed OrderCommandV1
                               |
                               v
@@ -49,7 +52,8 @@ MarketTicks / Feed  -->  EventBus (lock-free MPSC + event-driven wait_and_drain)
                               |
                               v
                         OrderExecutor (abstract venue boundary)
-                          ├── sim::ExchangeSimulator (longs, shorts, brackets, faults)
+                          ├── sim::ExchangeSimulator (longs, shorts, brackets,
+                          │   monotonic breakeven & trailing stops, faults)
                           └── [Future Live Exchange Adapter]
 ```
 
@@ -67,29 +71,31 @@ any -> HALTED
 - `HALTED`: terminal.
 
 ### Risk rules
-- Headroom-based sizing: risk per trade `<= min(2% equity, 25% daily_headroom, 10% overall_headroom)`.
+- Fee- and slippage-aware headroom sizing: risk per trade `<= min(2% equity, 25% daily_headroom, 10% overall_headroom)`, dividing risk budget by `|entry - stop| + ceil(entry * round_trip_cost_bps / 10000)` in exact `__int128` math.
 - Stop-loss must lie on the loss side of entry (`stop < entry` for longs, `stop > entry` for shorts).
 - Single position per asset by default (`allow_position_stacking = false`).
 - Leverage cap checks total portfolio exposure + new order notional.
+- Optional monotonic breakeven promotion (`breakeven_trigger_r_bps`, default `20000` = `2.0R` in `config/runtime.yaml`) and trailing stop (`trail_distance_r_bps`, default `0`) tighten stops only after conservative stop/TP evaluation and never widen stops.
 - Floating-loss and daily-loss kill switches trip at 70% of headroom consumed.
 - Token bucket reserves dedicated capacity for emergency flattens (`normal` vs `reserved`).
 
 ## Build, Test, and Run
 
 ```bash
-cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DPROPR_WERROR=ON
 cmake --build build -j
 ctest --test-dir build --output-on-failure
 
-# Release-gate drills & multi-regime comparison
+# Release-gate drills, multi-regime comparison, and hot-path benchmarks
 ./build/tests/test_kill_switch_drill
 ./build/tests/test_simulator_drill
 ./build/tests/test_strategy_sim
+./build/app/propr_agent --bench
 
 # Offline simulator & CSV backtester (same ExchangeSimulator + RiskEngine stack)
-./build/app/propr_agent --sim --ticks 3000 --seed 7 --strategy range_mr
+./build/app/propr_agent --sim --ticks 3000 --seed 7 --strategy adaptive
 ./build/backtest/propr_backtest --gen-sample 10000 data/sample_btc.csv
 ./build/backtest/propr_backtest \
-  --strategy momentum \
-  --params strategies/momentum/params.yaml --data data/sample_btc.csv
+  --strategy adaptive \
+  --params strategies/adaptive/params.yaml --data data/sample_btc.csv
 ```

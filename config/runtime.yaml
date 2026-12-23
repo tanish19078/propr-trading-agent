@@ -34,8 +34,10 @@ limits:
   round_trip_cost_bps: 26
 
   # Position risk management: promote stop to breakeven at trigger R, trail thereafter (0 = off).
-  breakeven_trigger_r_bps: 10000     # 1.0R favorable move -> lock fee-covered breakeven
-  trail_distance_r_bps: 10000        # 1.0R trailing distance behind peak excursion
+  # A/B verified on real BTC (1m/5m/15m) + 20-seed multi-regime sweep:
+  # 2.0R breakeven lock protects runaway winners without choking 3.0R trend targets.
+  breakeven_trigger_r_bps: 20000     # 2.0R favorable move -> lock fee-covered breakeven
+  trail_distance_r_bps: 0            # optional monotonic trailing stop (e.g. 10000 = 1.0R)
 
 paths:
   log_path: "logs/agent.jsonl"
@@ -45,11 +47,11 @@ strategies:
   - name: "adaptive"
     params_path: "strategies/adaptive/params.yaml"
     risk_budget_bps: 10000
-    enabled: false
+    enabled: true
   - name: "momentum"
     params_path: "strategies/momentum/params.yaml"
     risk_budget_bps: 10000
-    enabled: true
+    enabled: false
   - name: "donchian_breakout"
     params_path: "strategies/donchian/params.yaml"
     risk_budget_bps: 10000
