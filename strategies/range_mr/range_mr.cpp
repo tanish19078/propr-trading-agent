@@ -77,24 +77,29 @@ class RangeMR final : public Strategy {
     ++ticks_since_last_entry_;
     if (ticks_since_last_entry_ < params_.cooldown_ticks) return std::nullopt;
 
-    if (params_.max_efficiency_bps < 10000 && state.recent_marks.size() > window) {
-      const double er_bps = state.recent_marks.efficiency_ratio(window) * 10000.0;
-      if (er_bps > params_.max_efficiency_bps) return std::nullopt;
+    if (params_.max_efficiency_bps < 10000 && state.recent_marks.size() > window &&
+        !state.recent_marks.efficiency_at_most(window, params_.max_efficiency_bps)) {
+      return std::nullopt;
     }
 
-    // O(1) exact integer rolling mean & __int128 population stdev.
+    // O(1) exact integer rolling mean & __int128 variance (skip sqrt on 99.5% of ticks).
     const double mean =
         static_cast<double>(state.recent_marks.sum_last(window)) /
         static_cast<double>(window);
-    const double stdev = state.recent_marks.stdev_last(window);
+    const double var = state.recent_marks.variance_last(window);
 
-    const double realised_bps = (stdev / std::max(mean, 1.0)) * 10000.0;
-    if (realised_bps > params_.realised_vol_max_bps) return std::nullopt;
+    const double max_stdev =
+        std::max(mean, 1.0) * (params_.realised_vol_max_bps * 0.0001);
+    if (var > max_stdev * max_stdev) return std::nullopt;
 
     const double mult = params_.bband_stdev_x * 0.01;
+    const double mark = static_cast<double>(state.mark);
+    const double diff = mark - mean;
+    if (diff * diff < (mult * mult) * var) return std::nullopt;
+
+    const double stdev = std::sqrt(var);
     const double upper = mean + mult * stdev;
     const double lower = mean - mult * stdev;
-    const double mark = static_cast<double>(state.mark);
 
     if (mark <= lower) {
       const double tp = mean * (1.0 - bps(params_.take_profit_to_mid_bps));

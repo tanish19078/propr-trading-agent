@@ -67,9 +67,9 @@ class DonchianBreakout final : public Strategy {
     if (q.size() < w + 1) return std::nullopt;
     if (ticks_since_last_entry_ < params_.cooldown_ticks) return std::nullopt;
 
-    if (params_.min_efficiency_bps > 0) {
-      const double er_bps = q.efficiency_ratio(w) * 10000.0;
-      if (er_bps < params_.min_efficiency_bps) return std::nullopt;
+    if (params_.min_efficiency_bps > 0 &&
+        !q.efficiency_at_least(w, params_.min_efficiency_bps)) {
+      return std::nullopt;
     }
 
     const std::uint64_t now_seq = q.total_pushes();

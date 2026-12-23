@@ -76,19 +76,20 @@ class Momentum final : public Strategy {
     if (ticks_since_last_entry_ < params_.cooldown_ticks) return std::nullopt;
 
     const Price mark_i = st->mark;
-    const double mark = static_cast<double>(mark_i);
+    const Price safe_mark_i = std::max<Price>(mark_i, 1);
 
-    // O(1) ATR via cumulative abs-diff prefix sum.
-    const double atr = static_cast<double>(
-                           q.abs_diff_sum_last(static_cast<std::size_t>(params_.atr_window))) /
-                       static_cast<double>(params_.atr_window);
-    const double vol_bps = (atr / std::max(mark, 1.0)) * 10000.0;
-    if (vol_bps < params_.min_vol_bps) return std::nullopt;
+    // O(1) integer volatility & Efficiency-Ratio gates (zero float / zero division).
+    const std::int64_t abs_sum =
+        q.abs_diff_sum_last(static_cast<std::size_t>(params_.atr_window));
+    if (static_cast<__int128>(abs_sum) * 10000 <
+        static_cast<__int128>(safe_mark_i) * params_.min_vol_bps * params_.atr_window) {
+      return std::nullopt;
+    }
 
-    if (params_.min_efficiency_bps > 0) {
-      const double er_bps =
-          q.efficiency_ratio(static_cast<std::size_t>(params_.slow_ma)) * 10000.0;
-      if (er_bps < params_.min_efficiency_bps) return std::nullopt;
+    if (params_.min_efficiency_bps > 0 &&
+        !q.efficiency_at_least(static_cast<std::size_t>(params_.slow_ma),
+                               params_.min_efficiency_bps)) {
+      return std::nullopt;
     }
 
     // O(1) fast vs slow SMA comparison via exact 128-bit cross-multiply.
@@ -99,10 +100,11 @@ class Momentum final : public Strategy {
     if (lhs == rhs) return std::nullopt;
     const bool trend_up = (lhs > rhs);
 
-    const double stop_dist = atr * (params_.atr_stop_x * 0.01);
-    const double tp_dist = stop_dist * (params_.tp_to_stop_x * 0.01);
+    // Integer fee-hurdle check: (abs_sum / atr_w) * (atr_stop_x / 100) * (tp_to_stop_x / 100) / mark * 10000 >= min_tp_bps
+    // Simplifies exactly to: abs_sum * atr_stop_x * tp_to_stop_x >= mark * min_tp_bps * atr_window.
     if (params_.min_tp_bps > 0 &&
-        (tp_dist / std::max(mark, 1.0)) * 10000.0 < params_.min_tp_bps) {
+        static_cast<__int128>(abs_sum) * params_.atr_stop_x * params_.tp_to_stop_x <
+            static_cast<__int128>(safe_mark_i) * params_.min_tp_bps * params_.atr_window) {
       return std::nullopt;
     }
 
@@ -148,6 +150,11 @@ class Momentum final : public Strategy {
       last_lo_seq_ = now_seq;
       if (mark_i >= cached_lo_) return std::nullopt;
     }
+
+    const double mark = static_cast<double>(mark_i);
+    const double atr = static_cast<double>(abs_sum) / static_cast<double>(params_.atr_window);
+    const double stop_dist = atr * (params_.atr_stop_x * 0.01);
+    const double tp_dist = stop_dist * (params_.tp_to_stop_x * 0.01);
 
     ticks_since_last_entry_ = 0;
     return make_intent_(snap.at_ns, trend_up, mark, stop_dist, tp_dist);

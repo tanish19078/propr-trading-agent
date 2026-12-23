@@ -158,6 +158,31 @@ class PriceRing {
     return path > 0 ? static_cast<double>(abs_net) / static_cast<double>(path) : 0.0;
   }
 
+  // Zero-division exact integer ER threshold checks (ER * 10000 >= / <= bps).
+  bool efficiency_at_least(std::size_t n, int min_bps) const noexcept {
+    if (min_bps <= 0) return true;
+    if (n == 0 || size_ <= n) return false;
+    const core::Price* d = data();
+    const core::Price net = d[size_ - 1] - d[size_ - 1 - n];
+    const std::int64_t abs_net = net >= 0 ? net : -net;
+    const std::int64_t path = abs_diff_sum_last(n);
+    return path > 0 &&
+           static_cast<__int128>(abs_net) * 10000 >=
+               static_cast<__int128>(path) * static_cast<__int128>(min_bps);
+  }
+
+  bool efficiency_at_most(std::size_t n, int max_bps) const noexcept {
+    if (max_bps >= 10000) return true;
+    if (n == 0 || size_ <= n) return true;
+    const core::Price* d = data();
+    const core::Price net = d[size_ - 1] - d[size_ - 1 - n];
+    const std::int64_t abs_net = net >= 0 ? net : -net;
+    const std::int64_t path = abs_diff_sum_last(n);
+    return path <= 0 ||
+           static_cast<__int128>(abs_net) * 10000 <=
+               static_cast<__int128>(path) * static_cast<__int128>(max_bps);
+  }
+
  private:
   std::vector<core::Price> buf_;
   std::vector<std::uint64_t> psum_;

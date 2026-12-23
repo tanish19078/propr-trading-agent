@@ -76,9 +76,9 @@ class MaCross final : public Strategy {
     if (prev == 0 || sign == 0 || sign == prev) return std::nullopt;
     if (ticks_since_last_entry_ < params_.cooldown_ticks) return std::nullopt;
 
-    if (params_.min_efficiency_bps > 0 && q.size() > slow_n) {
-      const double er_bps = q.efficiency_ratio(slow_n) * 10000.0;
-      if (er_bps < params_.min_efficiency_bps) return std::nullopt;
+    if (params_.min_efficiency_bps > 0 && q.size() > slow_n &&
+        !q.efficiency_at_least(slow_n, params_.min_efficiency_bps)) {
+      return std::nullopt;
     }
 
     ticks_since_last_entry_ = 0;
