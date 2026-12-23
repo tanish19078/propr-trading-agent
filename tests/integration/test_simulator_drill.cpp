@@ -259,3 +259,159 @@ TEST(SimulatorDrill, NoEntriesInBlindState) {
   EXPECT_EQ(d.reason, schemas::v1::RiskReasonV1::StateNotLive);
   EXPECT_FALSE(d.command.has_value());
 }
+
+TEST(SimulatorDrill, BreakevenPromotionLocksNetGainOnReversal) {
+  auto run_side = [](bool is_long) {
+    propr::test_support::FakeClock clock{1'700'000'000'000'000'000LL};
+    core::EventBus bus;
+    core::Ulid ulid;
+    persist::Journal journal(":memory:");
+
+    account::Account account;
+    account::ChallengeRules rules;
+    rules.initial_balance = usdc(10000);
+    rules.max_overall_dd_abs = usdc(500);
+    rules.max_daily_loss_abs = usdc(200);
+
+    app::StateMachine sm;
+    sm.transition(app::AppState::Reconciling);
+    sm.transition(app::AppState::Live);
+
+    risk::RateLimiter rate(10000, 5000, clock);
+    risk::LeverageCap lev(3, 2);
+    risk::SizingPolicy sizing;
+    risk::KillSwitch kill({}, clock);
+
+    sim::ExchangeSimulator simulator(
+        {.taker_fee_bps = 8,
+         .slippage_bps = 5,
+         .starting_balance = usdc(10000),
+         .honor_brackets = true,
+         .publish_snapshots = false,
+         .breakeven_trigger_r_bps = 10000,
+         .trail_distance_r_bps = 0},
+        account, bus, clock);
+
+    const std::string secret = "be-secret";
+    risk::RiskEngine engine(account, rules, sm, kill, rate, lev, sizing, ulid, clock,
+                            secret);
+    engine.set_daily_snapshot(account.equity());
+    exec::OrderManager om(simulator, journal, sm, clock, secret);
+
+    auto tick_at = [&](double px) {
+      schemas::v1::TickV1 t;
+      t.base = "BTC";
+      t.mark_micro = static_cast<core::Price>(px * core::kMicroPerUnit);
+      t.at_ns = clock.now_ns();
+      simulator.tick(t);
+      clock.advance(1'000'000'000LL);
+    };
+
+    tick_at(60'000.0);
+    auto intent = is_long ? mk_long_intent(60'000.0, 59'000.0, 10'000'000)
+                          : mk_short_intent(60'000.0, 61'000.0, 55'000.0, 10'000'000);
+    if (is_long) {
+      intent.take_profit_price_micro =
+          static_cast<core::Price>(65'000.0 * core::kMicroPerUnit);
+    }
+    auto d = engine.evaluate(intent);
+    ASSERT_NE(d.outcome, schemas::v1::RiskOutcomeV1::Reject);
+    ASSERT_TRUE(d.command.has_value());
+    ASSERT_EQ(om.execute(*d.command).status, schemas::v1::ExecutionStatusV1::Filled);
+
+    // Move > +1.0R favorably to arm fee-covered breakeven.
+    tick_at(is_long ? 61'100.0 : 58'900.0);
+    EXPECT_EQ(simulator.breakeven_moves(), 1);
+    EXPECT_EQ(account.open_positions().size(), 1u);
+
+    // Reverse cleanly across the fee-buffered breakeven stop (~60,186 long / ~59,814 short).
+    tick_at(is_long ? 60'185.0 : 59'815.0);
+    EXPECT_TRUE(account.open_positions().empty());
+    EXPECT_EQ(simulator.stops_hit(), 1);
+    EXPECT_GT(account.equity(), usdc(10000))
+        << (is_long ? "long" : "short") << " breakeven stop must cover round-trip fees";
+  };
+
+  run_side(true);
+  run_side(false);
+}
+
+TEST(SimulatorDrill, TrailingStopRatchetsMonotonicallyAndLocksGains) {
+  auto run_side = [](bool is_long) {
+    propr::test_support::FakeClock clock{1'700'000'000'000'000'000LL};
+    core::EventBus bus;
+    core::Ulid ulid;
+    persist::Journal journal(":memory:");
+
+    account::Account account;
+    account::ChallengeRules rules;
+    rules.initial_balance = usdc(10000);
+    rules.max_overall_dd_abs = usdc(500);
+    rules.max_daily_loss_abs = usdc(200);
+
+    app::StateMachine sm;
+    sm.transition(app::AppState::Reconciling);
+    sm.transition(app::AppState::Live);
+
+    risk::RateLimiter rate(10000, 5000, clock);
+    risk::LeverageCap lev(3, 2);
+    risk::SizingPolicy sizing;
+    risk::KillSwitch kill({}, clock);
+
+    sim::ExchangeSimulator simulator(
+        {.taker_fee_bps = 0,
+         .slippage_bps = 0,
+         .starting_balance = usdc(10000),
+         .honor_brackets = true,
+         .publish_snapshots = false,
+         .breakeven_trigger_r_bps = 10000,
+         .trail_distance_r_bps = 10000},
+        account, bus, clock);
+
+    const std::string secret = "trail-secret";
+    risk::RiskEngine engine(account, rules, sm, kill, rate, lev, sizing, ulid, clock,
+                            secret);
+    engine.set_daily_snapshot(account.equity());
+    exec::OrderManager om(simulator, journal, sm, clock, secret);
+
+    auto tick_at = [&](double px) {
+      schemas::v1::TickV1 t;
+      t.base = "BTC";
+      t.mark_micro = static_cast<core::Price>(px * core::kMicroPerUnit);
+      t.at_ns = clock.now_ns();
+      simulator.tick(t);
+      clock.advance(1'000'000'000LL);
+    };
+
+    tick_at(60'000.0);
+    auto intent = is_long ? mk_long_intent(60'000.0, 59'000.0, 10'000'000)
+                          : mk_short_intent(60'000.0, 61'000.0, 54'000.0, 10'000'000);
+    if (is_long) {
+      intent.take_profit_price_micro =
+          static_cast<core::Price>(66'000.0 * core::kMicroPerUnit);
+    }
+    auto d = engine.evaluate(intent);
+    ASSERT_NE(d.outcome, schemas::v1::RiskOutcomeV1::Reject);
+    ASSERT_TRUE(d.command.has_value());
+    ASSERT_EQ(om.execute(*d.command).status, schemas::v1::ExecutionStatusV1::Filled);
+
+    // Move +1R (arms BE at 60k), +2R (trail -> 61k/59k), +3R (trail -> 62k/58k).
+    tick_at(is_long ? 61'000.0 : 59'000.0);
+    tick_at(is_long ? 62'000.0 : 58'000.0);
+    tick_at(is_long ? 63'000.0 : 57'000.0);
+    // Partial pullback (0.5R) must keep position open and never widen stop.
+    tick_at(is_long ? 62'500.0 : 57'500.0);
+    EXPECT_EQ(account.open_positions().size(), 1u);
+
+    // Pullback 1.0R from peak hits trailed stop at 62,000 / 58,000 -> +20 USDC (+2.0R).
+    tick_at(is_long ? 62'000.0 : 58'000.0);
+    EXPECT_TRUE(account.open_positions().empty());
+    EXPECT_EQ(simulator.breakeven_moves(), 1);
+    EXPECT_GE(simulator.trail_updates(), 2);
+    EXPECT_EQ(simulator.stops_hit(), 1);
+    EXPECT_EQ(account.equity(), usdc(10020));
+  };
+
+  run_side(true);
+  run_side(false);
+}

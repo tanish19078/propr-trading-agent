@@ -21,6 +21,7 @@ struct StratSpec {
 std::vector<StratSpec> all_strategies() {
   const std::string base = STRATEGIES_DIR;
   return {
+      {"adaptive", base + "/adaptive/params.yaml"},
       {"range_mr", base + "/range_mr/params.yaml"},
       {"momentum", base + "/momentum/params.yaml"},
       {"donchian", base + "/donchian/params.yaml"},

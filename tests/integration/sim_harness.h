@@ -124,6 +124,9 @@ struct RunConfig {
   int leverage_other{2};
   int taker_fee_bps{8};
   int slippage_bps{5};
+  int round_trip_cost_bps{26};
+  int breakeven_trigger_r_bps{0};
+  int trail_distance_r_bps{0};
   std::size_t window_size{1200};
 };
 
@@ -162,13 +165,16 @@ inline SimResult run_strategy_sim(const std::string& strategy_name,
        .starting_balance = rc.initial_balance,
        .account_id = "harness_acct",
        .honor_brackets = true,
-       .publish_snapshots = false},
+       .publish_snapshots = false,
+       .breakeven_trigger_r_bps = rc.breakeven_trigger_r_bps,
+       .trail_distance_r_bps = rc.trail_distance_r_bps},
       account, bus, clock);
 
   const std::string secret = "harness-secret";
   risk::RiskEngine engine(account, rules, sm, kill, rate, lev, sizing, ulid, clock,
                           secret, {.max_slippage_bps = rc.slippage_bps,
-                                   .command_ttl_ms = 5000});
+                                   .command_ttl_ms = 5000,
+                                   .round_trip_cost_bps = rc.round_trip_cost_bps});
   engine.set_daily_snapshot(account.equity());
   exec::OrderManager om(simulator, journal, sm, clock, secret);
 

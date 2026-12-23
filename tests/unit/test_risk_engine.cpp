@@ -139,3 +139,23 @@ TEST(RiskEngineTest, SignedCommandTamperingIsDetected) {
   tampered.quantity_nano *= 2;
   EXPECT_FALSE(schemas::verify(tampered, s.secret));
 }
+
+TEST(RiskEngineTest, RoundTripCostResizesTighterThanZeroCost) {
+  Fixture s;
+  risk::RiskEngine cost_engine(s.account, s.rules, s.sm, s.kill, s.rate, s.lev,
+                               s.sizing, s.ulid, s.clock, s.secret,
+                               {.round_trip_cost_bps = 26});
+  cost_engine.set_daily_snapshot(core::usdc(10000));
+
+  auto intent = reasonable_long(60'000.0, 59'700.0);
+  intent.quantity_nano = core::kNanoPerUnit;  // 1 BTC -> resized to headroom cap
+  auto d_zero = s.engine.evaluate(intent);
+  auto d_cost = cost_engine.evaluate(intent);
+
+  EXPECT_EQ(d_zero.outcome, schemas::v1::RiskOutcomeV1::Resize);
+  EXPECT_EQ(d_cost.outcome, schemas::v1::RiskOutcomeV1::Resize);
+  ASSERT_TRUE(d_zero.command.has_value());
+  ASSERT_TRUE(d_cost.command.has_value());
+  EXPECT_GT(d_cost.command->quantity_nano, 0);
+  EXPECT_LT(d_cost.command->quantity_nano, d_zero.command->quantity_nano);
+}
