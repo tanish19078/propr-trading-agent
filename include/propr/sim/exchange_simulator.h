@@ -64,6 +64,8 @@ class ExchangeSimulator final : public exec::OrderExecutor {
   int rejections_emitted() const { return rejections_emitted_; }
   int closes_emitted() const { return closes_emitted_; }
   int wins_emitted() const { return wins_emitted_; }
+  int losses_emitted() const { return losses_emitted_; }
+  int max_consecutive_losses() const { return max_consecutive_losses_; }
   int stops_hit() const { return stops_hit_; }
   int tps_hit() const { return tps_hit_; }
   int breakeven_moves() const { return breakeven_moves_; }
@@ -128,6 +130,9 @@ class ExchangeSimulator final : public exec::OrderExecutor {
   int rejections_emitted_{0};
   int closes_emitted_{0};
   int wins_emitted_{0};
+  int losses_emitted_{0};
+  int current_loss_streak_{0};
+  int max_consecutive_losses_{0};
   int stops_hit_{0};
   int tps_hit_{0};
   int breakeven_moves_{0};

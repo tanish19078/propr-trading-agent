@@ -347,8 +347,13 @@ ExecutionReportV1 ExchangeSimulator::apply_entry_fill_(
     if (realized > 0) {
       ++wins_emitted_;
       gross_profit_ += realized;
+      current_loss_streak_ = 0;
     } else if (realized < 0) {
+      ++losses_emitted_;
       gross_loss_ += -realized;
+      if (++current_loss_streak_ > max_consecutive_losses_) {
+        max_consecutive_losses_ = current_loss_streak_;
+      }
     }
     const core::Qty rem = qty - closed;
     h.qty -= closed;
@@ -438,8 +443,13 @@ ExecutionReportV1 ExchangeSimulator::apply_close_fill_(
   if (realized > 0) {
     ++wins_emitted_;
     gross_profit_ += realized;
+    current_loss_streak_ = 0;
   } else if (realized < 0) {
+    ++losses_emitted_;
     gross_loss_ += -realized;
+    if (++current_loss_streak_ > max_consecutive_losses_) {
+      max_consecutive_losses_ = current_loss_streak_;
+    }
   }
 
   if (h.qty == 0) {

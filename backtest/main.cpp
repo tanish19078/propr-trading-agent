@@ -86,11 +86,14 @@ int main(int argc, char** argv) {
       {"trail_updates", s.trail_updates},
       {"closes", s.closes},
       {"wins", s.wins},
-      {"win_rate", s.closes > 0 ? static_cast<double>(s.wins) / s.closes : 0.0},
+      {"losses", s.losses},
+      {"max_consecutive_losses", s.max_consecutive_losses},
+      {"win_rate", s.win_rate()},
       {"daily_resets", s.daily_resets},
       {"halted_by_kill_switch", s.kill_switch_tripped},
       {"final_balance_micro", s.final_balance_micro},
       {"final_equity_micro", s.final_equity_micro},
+      {"net_pnl_micro", s.net_pnl_micro()},
       {"low_equity_micro", s.low_equity_micro},
       {"high_water_mark_micro", s.high_water_mark_micro},
       {"max_drawdown_micro", s.max_drawdown_micro},
@@ -98,6 +101,11 @@ int main(int argc, char** argv) {
       {"gross_profit_micro", s.gross_profit_micro},
       {"gross_loss_micro", s.gross_loss_micro},
       {"profit_factor", s.profit_factor()},
+      {"avg_win_usd", s.avg_win_usd()},
+      {"avg_loss_usd", s.avg_loss_usd()},
+      {"payoff_ratio", s.payoff_ratio()},
+      {"expectancy_usd", s.expectancy_usd()},
+      {"return_to_dd", s.return_to_dd()},
   };
 
   propr::core::SystemClock wall;

@@ -317,6 +317,8 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
   sum.rejections = simulator.rejections_emitted();
   sum.closes = simulator.closes_emitted();
   sum.wins = simulator.wins_emitted();
+  sum.losses = simulator.losses_emitted();
+  sum.max_consecutive_losses = simulator.max_consecutive_losses();
   sum.stops_hit = simulator.stops_hit();
   sum.tps_hit = simulator.tps_hit();
   sum.breakeven_moves = simulator.breakeven_moves();
@@ -358,7 +360,10 @@ int SimRunner::run() {
             << "final_equity_usd: "
             << static_cast<double>(s.final_equity_micro) / core::kMicroPerUnit << "\n"
             << "low_equity_usd: "
-            << static_cast<double>(s.low_equity_micro) / core::kMicroPerUnit << "\n";
+            << static_cast<double>(s.low_equity_micro) / core::kMicroPerUnit << "\n"
+            << "profit_factor: " << s.profit_factor()
+            << ", expectancy_usd: " << s.expectancy_usd()
+            << ", max_loss_streak: " << s.max_consecutive_losses << "\n";
   return s.kill_switch_tripped ? 1 : 0;
 }
 

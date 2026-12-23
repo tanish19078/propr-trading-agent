@@ -39,6 +39,8 @@ class SimRunner {
     int rejections{0};
     int closes{0};
     int wins{0};
+    int losses{0};
+    int max_consecutive_losses{0};
     int stops_hit{0};
     int tps_hit{0};
     int breakeven_moves{0};
@@ -57,6 +59,40 @@ class SimRunner {
     core::Money gross_profit_micro{0};
     core::Money gross_loss_micro{0};
 
+    core::Money net_pnl_micro() const noexcept {
+      return final_equity_micro - initial_equity_micro;
+    }
+    double win_rate() const noexcept {
+      return closes > 0 ? static_cast<double>(wins) / static_cast<double>(closes) : 0.0;
+    }
+    double avg_win_usd() const noexcept {
+      return wins > 0
+                 ? static_cast<double>(gross_profit_micro) /
+                       (static_cast<double>(wins) * core::kMicroPerUnit)
+                 : 0.0;
+    }
+    double avg_loss_usd() const noexcept {
+      return losses > 0
+                 ? static_cast<double>(gross_loss_micro) /
+                       (static_cast<double>(losses) * core::kMicroPerUnit)
+                 : 0.0;
+    }
+    double payoff_ratio() const noexcept {
+      const double al = avg_loss_usd();
+      return al > 0.0 ? avg_win_usd() / al : 0.0;
+    }
+    double expectancy_usd() const noexcept {
+      return closes > 0
+                 ? static_cast<double>(net_pnl_micro()) /
+                       (static_cast<double>(closes) * core::kMicroPerUnit)
+                 : 0.0;
+    }
+    double return_to_dd() const noexcept {
+      return max_drawdown_micro > 0
+                 ? static_cast<double>(net_pnl_micro()) /
+                       static_cast<double>(max_drawdown_micro)
+                 : 0.0;
+    }
     double profit_factor() const noexcept {
       if (gross_loss_micro <= 0) return gross_profit_micro > 0 ? 99.0 : 0.0;
       return static_cast<double>(gross_profit_micro) /
