@@ -71,6 +71,7 @@ class ExchangeSimulator final : public exec::OrderExecutor {
 
  private:
   struct Holding {
+    std::string pos_id;
     core::PositionSide side{core::PositionSide::Long};
     core::Qty qty{0};
     core::Price avg_entry{0};
@@ -89,6 +90,7 @@ class ExchangeSimulator final : public exec::OrderExecutor {
 
   void release_due_fills_();
   void check_brackets_(const std::string& asset, core::Price mark);
+  void check_brackets_holding_(Holding& h, const std::string& asset, core::Price mark);
   schemas::v1::ExecutionReportV1 apply_entry_fill_(
       const schemas::v1::OrderCommandV1& cmd, core::Qty qty, core::Price mark);
   schemas::v1::ExecutionReportV1 apply_close_fill_(
@@ -111,6 +113,8 @@ class ExchangeSimulator final : public exec::OrderExecutor {
   std::unordered_map<std::string, core::Price> last_mark_;
   std::string cached_mark_base_;
   core::Price* cached_mark_ptr_{nullptr};
+  std::string cached_holding_base_;
+  Holding* cached_holding_ptr_{nullptr};
   std::vector<PendingFill> pending_;
   std::deque<schemas::v1::AccountSnapshotV1> stale_buffer_;
   core::Money balance_;

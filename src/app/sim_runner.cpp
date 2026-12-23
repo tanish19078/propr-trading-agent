@@ -222,6 +222,8 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
   std::string cached_base;
   strategy::MarketSnapshot::AssetState* cached_state = nullptr;
   std::int64_t current_day = start_ns / core::Clock::kNsPerDay;
+  auto acct_snap = account.snapshot();
+  bool acct_dirty = false;
   core::Money last_checked_equity = sum.initial_equity_micro;
 
   for (const auto& t : ticks) {
@@ -230,6 +232,7 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
 
     simulator.tick(t);
     if (bus.pending() > 0) {
+      acct_dirty = true;
       bus.drain([&](core::Event& ev) {
         std::visit(
             [&](auto&& e) {
@@ -252,7 +255,10 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
     if (t.bid_micro > 0) cached_state->bid = t.bid_micro;
     if (t.ask_micro > 0) cached_state->ask = t.ask_micro;
 
-    const auto acct_snap = account.snapshot();
+    if (acct_dirty || acct_snap.open_positions > 0) {
+      acct_snap = account.snapshot();
+      acct_dirty = false;
+    }
     snap.at_ns = t.at_ns;
     snap.equity = acct_snap.equity;
     snap.overall_headroom =
@@ -283,7 +289,8 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
     }
     last_checked_equity = acct_snap.equity;
 
-    if (acct_snap.open_positions == 0 || !account.has_open_position(t.base)) {
+    if (acct_snap.open_positions == 0 ||
+        (snap.by_base.size() > 1 && !account.has_open_position(t.base))) {
       if (auto intent = strategy->on_market(snap)) {
         ++sum.intents_emitted;
         if (intent->intent_uuid.empty()) intent->intent_uuid = ulid.next();
@@ -293,6 +300,7 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
         } else if (d.command.has_value()) {
           ++sum.intents_approved;
           order_manager.execute(*d.command);
+          acct_dirty = true;
         }
       }
     }

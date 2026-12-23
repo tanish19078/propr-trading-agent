@@ -40,6 +40,17 @@ class Account {
                             core::Money cross_position_margin,
                             core::Money high_water_mark);
 
+  // Single-lock, zero-allocation fast path updating an open position's mark/uPnL
+  // together with account balance, uPnL, margin, and HWM.
+  void update_position_mark_and_account(std::string_view pos_id,
+                                        core::Price mark_price,
+                                        core::Money pos_unrealized_pnl,
+                                        core::Money balance,
+                                        core::Money total_unrealized_pnl,
+                                        core::Money isolated_position_margin,
+                                        core::Money cross_position_margin,
+                                        core::Money high_water_mark);
+
   void upsert_position(Position p);
   void erase_position(const core::PositionId& id);
   void clear_positions();

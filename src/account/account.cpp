@@ -15,6 +15,37 @@ void Account::apply_account_update(core::Money balance,
   if (high_water_mark > high_water_mark_) high_water_mark_ = high_water_mark;
 }
 
+void Account::update_position_mark_and_account(std::string_view pos_id,
+                                               core::Price mark_price,
+                                               core::Money pos_unrealized_pnl,
+                                               core::Money balance,
+                                               core::Money total_unrealized_pnl,
+                                               core::Money isolated_position_margin,
+                                               core::Money cross_position_margin,
+                                               core::Money high_water_mark) {
+  std::lock_guard<std::mutex> g(mu_);
+  if (positions_by_id_.size() == 1) {
+    auto it = positions_by_id_.begin();
+    if (it->first == pos_id) {
+      it->second.mark_price = mark_price;
+      it->second.unrealized_pnl = pos_unrealized_pnl;
+    }
+  } else {
+    for (auto& [k, p] : positions_by_id_) {
+      if (k == pos_id) {
+        p.mark_price = mark_price;
+        p.unrealized_pnl = pos_unrealized_pnl;
+        break;
+      }
+    }
+  }
+  balance_ = balance;
+  total_unrealized_pnl_ = total_unrealized_pnl;
+  isolated_position_margin_ = isolated_position_margin;
+  cross_position_margin_ = cross_position_margin;
+  if (high_water_mark > high_water_mark_) high_water_mark_ = high_water_mark;
+}
+
 void Account::upsert_position(Position p) {
   std::lock_guard<std::mutex> g(mu_);
   if (p.is_flat()) {

@@ -133,7 +133,12 @@ void ExchangeSimulator::check_brackets_(const std::string& asset, core::Price ma
   if (!cfg_.honor_brackets) return;
   auto it = holdings_.find(asset);
   if (it == holdings_.end() || it->second.qty <= 0) return;
-  Holding& h = it->second;
+  check_brackets_holding_(it->second, asset, mark);
+}
+
+void ExchangeSimulator::check_brackets_holding_(Holding& h, const std::string& asset,
+                                                core::Price mark) {
+  if (!cfg_.honor_brackets || h.qty <= 0) return;
   const bool is_long = (h.side == core::PositionSide::Long);
 
   // 1. Evaluate current stop/TP conservatively (stop before TP) BEFORE any trail move.
@@ -208,11 +213,27 @@ void ExchangeSimulator::tick(const TickV1& t) {
 
   if (!pending_.empty()) release_due_fills_();
   if (active_holdings_ > 0) {
-    if (cfg_.honor_brackets) {
-      check_brackets_(t.base, t.mark_micro);
-    }
-    if (active_holdings_ > 0) {
-      recompute_and_sync_mirror_();
+    if (active_holdings_ == 1 && cached_holding_ptr_ && t.base == cached_holding_base_) {
+      if (cfg_.honor_brackets) {
+        check_brackets_holding_(*cached_holding_ptr_, t.base, t.mark_micro);
+      }
+      if (active_holdings_ == 1 && cached_holding_ptr_) {
+        const Holding& h = *cached_holding_ptr_;
+        const core::Money u = calc_pnl(h.side, h.avg_entry, t.mark_micro, h.qty);
+        const core::Money eq = balance_ + u;
+        if (eq > hwm_) hwm_ = eq;
+        const core::Money dd = hwm_ - eq;
+        if (dd > max_drawdown_) max_drawdown_ = dd;
+        mirror_.update_position_mark_and_account(
+            h.pos_id, t.mark_micro, u, balance_, u, 0, 0, hwm_);
+      }
+    } else {
+      if (cfg_.honor_brackets) {
+        check_brackets_(t.base, t.mark_micro);
+      }
+      if (active_holdings_ > 0) {
+        recompute_and_sync_mirror_();
+      }
     }
   }
 
@@ -284,11 +305,18 @@ ExecutionReportV1 ExchangeSimulator::apply_entry_fill_(
   total_fees_ += fee;
 
   auto& h = holdings_[cmd.asset_base];
+  if (h.pos_id.empty()) h.pos_id = "sim_pos_" + cmd.asset_base;
   PositionStatusV1 pos_status = PositionStatusV1::Opened;
   core::Money realized = 0;
 
   if (h.qty == 0) {
     ++active_holdings_;
+    if (active_holdings_ == 1) {
+      cached_holding_base_ = cmd.asset_base;
+      cached_holding_ptr_ = &h;
+    } else {
+      cached_holding_ptr_ = nullptr;
+    }
     h.side = side;
     h.qty = qty;
     h.avg_entry = fill_price;
@@ -341,6 +369,7 @@ ExecutionReportV1 ExchangeSimulator::apply_entry_fill_(
       pos_status = PositionStatusV1::Opened;
     } else if (h.qty == 0) {
       --active_holdings_;
+      if (cached_holding_ptr_ == &h) cached_holding_ptr_ = nullptr;
       h.avg_entry = 0;
       h.initial_risk_px = 0;
       h.best_mark = 0;
@@ -415,6 +444,7 @@ ExecutionReportV1 ExchangeSimulator::apply_close_fill_(
 
   if (h.qty == 0) {
     --active_holdings_;
+    if (cached_holding_ptr_ == &h) cached_holding_ptr_ = nullptr;
     h.avg_entry = 0;
     h.initial_risk_px = 0;
     h.best_mark = 0;
