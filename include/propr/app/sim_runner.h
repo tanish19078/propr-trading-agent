@@ -41,6 +41,8 @@ class SimRunner {
     int wins{0};
     int stops_hit{0};
     int tps_hit{0};
+    int breakeven_moves{0};
+    int trail_updates{0};
     int daily_resets{0};
     std::string final_state;
     bool kill_switch_tripped{false};

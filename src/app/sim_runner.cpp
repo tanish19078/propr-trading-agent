@@ -168,6 +168,8 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
       .starting_balance = rules.initial_balance,
       .honor_brackets = true,
       .publish_snapshots = false,
+      .breakeven_trigger_r_bps = cfg_.limits.breakeven_trigger_r_bps,
+      .trail_distance_r_bps = cfg_.limits.trail_distance_r_bps,
   };
   sim::ExchangeSimulator simulator(sim_cfg, account, bus, clock);
 
@@ -176,7 +178,8 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
   risk::RiskEngine engine(account, rules, sm, kill, rate, lev, sizing, ulid, clock,
                           secret,
                           {.max_slippage_bps = cfg_.limits.slippage_buffer_bps,
-                           .command_ttl_ms = 5000});
+                           .command_ttl_ms = 5000,
+                           .round_trip_cost_bps = cfg_.limits.round_trip_cost_bps});
   engine.set_daily_snapshot(account.equity());
 
   exec::OrderManager order_manager(simulator, journal, sm, clock, secret);
@@ -308,6 +311,8 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
   sum.wins = simulator.wins_emitted();
   sum.stops_hit = simulator.stops_hit();
   sum.tps_hit = simulator.tps_hit();
+  sum.breakeven_moves = simulator.breakeven_moves();
+  sum.trail_updates = simulator.trail_updates();
   sum.final_state = to_string(sm.state());
   sum.kill_switch_tripped = kill.armed();
   if (sum.kill_switch_tripped) sum.kill_reason = kill.reason();
