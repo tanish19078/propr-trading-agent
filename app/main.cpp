@@ -25,7 +25,7 @@ void usage() {
       "  --bench                  Run hot-path microbenchmarks + 100k-tick throughput\n"
       "  --ticks N                Synthetic ticks (default: 2000; 30s logical step)\n"
       "  --seed S                 Seed for synthetic market & simulator RNG\n"
-      "  --strategy NAME          Built-in strategy (range_mr, momentum, donchian, ma_cross)\n"
+      "  --strategy NAME          Built-in strategy (adaptive, range_mr, momentum, donchian, ma_cross)\n"
       "  --params PATH            Strategy YAML params override\n"
       "  --journal PATH           SQLite journal path (default: :memory:)\n"
       "  --gen-sample TICKS PATH  Generate deterministic synthetic CSV data\n";

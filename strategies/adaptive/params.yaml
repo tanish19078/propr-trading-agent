@@ -1,0 +1,15 @@
+# adaptive - Kaufman Efficiency Ratio regime router:
+#   ER >= trend_er_bps  -> momentum (trend-following breakout)
+#   ER <= range_er_bps  -> range_mr (Bollinger mean-reversion fade)
+#   in between          -> flat (choppy transition dead zone)
+
+asset_base: BTC
+er_window: 200
+trend_er_bps: 1600
+range_er_bps: 1100
+
+# 0 inherits quantity_nano from child params; >0 overrides both sub-strategies.
+quantity_nano: 100000
+
+momentum_params: "../momentum/params.yaml"
+range_mr_params: "../range_mr/params.yaml"

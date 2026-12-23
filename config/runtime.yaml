@@ -42,6 +42,10 @@ paths:
   journal_path: "logs/journal.db"
 
 strategies:
+  - name: "adaptive"
+    params_path: "strategies/adaptive/params.yaml"
+    risk_budget_bps: 10000
+    enabled: false
   - name: "momentum"
     params_path: "strategies/momentum/params.yaml"
     risk_budget_bps: 10000

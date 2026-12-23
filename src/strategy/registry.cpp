@@ -36,6 +36,8 @@ std::unique_ptr<Strategy> load_strategy(std::string_view name_or_path,
     s = make_donchian();
   } else if (key == "ma_cross") {
     s = make_ma_cross();
+  } else if (key == "adaptive") {
+    s = make_adaptive();
   } else {
     PROPR_LOG_ERROR("unknown strategy: {}", name_or_path);
     return nullptr;
