@@ -67,15 +67,15 @@ class Momentum final : public Strategy {
 
   std::optional<IntentV1> on_market(const MarketSnapshot& snap) override {
     ++ticks_since_last_entry_;
-    const auto it = snap.by_base.find(std::string_view{params_.asset_base});
-    if (it == snap.by_base.end()) return std::nullopt;
-    const auto& q = it->second.recent_marks;
+    const auto* st = snap.find_asset(params_.asset_base);
+    if (!st) return std::nullopt;
+    const auto& q = st->recent_marks;
     const auto need = static_cast<std::size_t>(
         std::max({params_.slow_ma, params_.breakout_window, params_.atr_window}));
     if (q.size() < need + 1) return std::nullopt;
     if (ticks_since_last_entry_ < params_.cooldown_ticks) return std::nullopt;
 
-    const Price mark_i = it->second.mark;
+    const Price mark_i = st->mark;
     const double mark = static_cast<double>(mark_i);
 
     // O(1) ATR via cumulative abs-diff prefix sum.
@@ -107,15 +107,46 @@ class Momentum final : public Strategy {
     }
 
     const auto bw = static_cast<std::size_t>(params_.breakout_window);
-    const auto prior = q.span_last(bw + 1).first(bw);
+    const std::uint64_t now_seq = q.total_pushes();
+    const std::uint64_t win_start = now_seq - bw;
     if (trend_up) {
-      Price hi = 0;
-      for (Price v : prior) hi = std::max(hi, v);
-      if (mark_i <= hi) return std::nullopt;
+      if (last_hi_seq_ + 1 == now_seq && hi_seq_ >= win_start) {
+        const Price entering = q[q.size() - 2];
+        if (entering >= cached_hi_) {
+          cached_hi_ = entering;
+          hi_seq_ = now_seq - 1;
+        }
+      } else {
+        const auto prior = q.span_last(bw + 1).first(bw);
+        cached_hi_ = 0;
+        for (std::size_t idx = 0; idx < bw; ++idx) {
+          if (prior[idx] >= cached_hi_) {
+            cached_hi_ = prior[idx];
+            hi_seq_ = win_start + idx;
+          }
+        }
+      }
+      last_hi_seq_ = now_seq;
+      if (mark_i <= cached_hi_) return std::nullopt;
     } else {
-      Price lo = std::numeric_limits<Price>::max();
-      for (Price v : prior) lo = std::min(lo, v);
-      if (mark_i >= lo) return std::nullopt;
+      if (last_lo_seq_ + 1 == now_seq && lo_seq_ >= win_start) {
+        const Price entering = q[q.size() - 2];
+        if (entering <= cached_lo_) {
+          cached_lo_ = entering;
+          lo_seq_ = now_seq - 1;
+        }
+      } else {
+        const auto prior = q.span_last(bw + 1).first(bw);
+        cached_lo_ = std::numeric_limits<Price>::max();
+        for (std::size_t idx = 0; idx < bw; ++idx) {
+          if (prior[idx] <= cached_lo_) {
+            cached_lo_ = prior[idx];
+            lo_seq_ = win_start + idx;
+          }
+        }
+      }
+      last_lo_seq_ = now_seq;
+      if (mark_i >= cached_lo_) return std::nullopt;
     }
 
     ticks_since_last_entry_ = 0;
@@ -142,6 +173,12 @@ class Momentum final : public Strategy {
 
   Params params_;
   int ticks_since_last_entry_{1 << 20};
+  Price cached_hi_{0};
+  Price cached_lo_{std::numeric_limits<Price>::max()};
+  std::uint64_t hi_seq_{0};
+  std::uint64_t lo_seq_{0};
+  std::uint64_t last_hi_seq_{0};
+  std::uint64_t last_lo_seq_{0};
 };
 
 }  // namespace

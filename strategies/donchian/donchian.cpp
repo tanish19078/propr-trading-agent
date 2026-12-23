@@ -60,9 +60,9 @@ class DonchianBreakout final : public Strategy {
 
   std::optional<IntentV1> on_market(const MarketSnapshot& snap) override {
     ++ticks_since_last_entry_;
-    const auto it = snap.by_base.find(std::string_view{params_.asset_base});
-    if (it == snap.by_base.end()) return std::nullopt;
-    const auto& q = it->second.recent_marks;
+    const auto* st = snap.find_asset(params_.asset_base);
+    if (!st) return std::nullopt;
+    const auto& q = st->recent_marks;
     const auto w = static_cast<std::size_t>(params_.channel_window);
     if (q.size() < w + 1) return std::nullopt;
     if (ticks_since_last_entry_ < params_.cooldown_ticks) return std::nullopt;
@@ -72,15 +72,41 @@ class DonchianBreakout final : public Strategy {
       if (er_bps < params_.min_efficiency_bps) return std::nullopt;
     }
 
-    const auto prior = q.span_last(w + 1).first(w);
-    Price hi = 0;
-    Price lo = std::numeric_limits<Price>::max();
-    for (Price v : prior) {
-      hi = std::max(hi, v);
-      lo = std::min(lo, v);
+    const std::uint64_t now_seq = q.total_pushes();
+    const std::uint64_t win_start = now_seq - w;
+    if (last_seq_ + 1 == now_seq && hi_seq_ >= win_start && lo_seq_ >= win_start) {
+      const Price entering = q[q.size() - 2];
+      const std::uint64_t entering_seq = now_seq - 1;
+      if (entering >= cached_hi_) {
+        cached_hi_ = entering;
+        hi_seq_ = entering_seq;
+      }
+      if (entering <= cached_lo_) {
+        cached_lo_ = entering;
+        lo_seq_ = entering_seq;
+      }
+    } else {
+      const auto prior = q.span_last(w + 1).first(w);
+      cached_hi_ = 0;
+      cached_lo_ = std::numeric_limits<Price>::max();
+      for (std::size_t idx = 0; idx < w; ++idx) {
+        const Price v = prior[idx];
+        const std::uint64_t seq = win_start + idx;
+        if (v >= cached_hi_) {
+          cached_hi_ = v;
+          hi_seq_ = seq;
+        }
+        if (v <= cached_lo_) {
+          cached_lo_ = v;
+          lo_seq_ = seq;
+        }
+      }
     }
+    last_seq_ = now_seq;
 
-    const Price mark_i = it->second.mark;
+    const Price hi = cached_hi_;
+    const Price lo = cached_lo_;
+    const Price mark_i = st->mark;
     const bool long_ok = mark_i > hi;
     const bool short_ok = mark_i < lo;
     if (!long_ok && !short_ok) return std::nullopt;
@@ -121,6 +147,11 @@ class DonchianBreakout final : public Strategy {
 
   Params params_;
   int ticks_since_last_entry_{1 << 20};
+  Price cached_hi_{0};
+  Price cached_lo_{std::numeric_limits<Price>::max()};
+  std::uint64_t hi_seq_{0};
+  std::uint64_t lo_seq_{0};
+  std::uint64_t last_seq_{0};
 };
 
 }  // namespace
