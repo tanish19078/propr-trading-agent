@@ -45,20 +45,6 @@ jobs:
           set -o pipefail
           ctest --test-dir build --output-on-failure 2>&1 | tee /tmp/ctest_output.txt
 
-      - name: Publish test failures to summary
-        if: failure()
-        run: |
-          # Failed-test lines as error annotations (public via checks API).
-          grep -E "\[  FAILED  \]|Not Run|tests passed|tests failed|: Failure|Actual:|Expected:|could not load|kill switch flatten" \
-            /tmp/ctest_output.txt | head -n 9 |
-            while read -r line; do echo "::error::$line"; done
-          {
-            echo "## ctest tail"
-            echo '```'
-            tail -n 250 /tmp/ctest_output.txt
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
       - name: Kill-switch drill (release gate)
         run: ./build/tests/test_kill_switch_drill
 
@@ -72,5 +58,5 @@ jobs:
         run: |
           ./build/backtest/propr_backtest --gen-sample 1000 data/sample_btc.csv
           ./build/backtest/propr_backtest \
-            --strategy build/strategies/range_mr/range_mr.so \
+            --strategy range_mr \
             --params strategies/range_mr/params.yaml --data data/sample_btc.csv

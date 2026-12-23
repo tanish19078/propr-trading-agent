@@ -1,27 +1,17 @@
-.PHONY: configure build test run backtest clean \
-        kill-switch-drill simulator-drill smoke-net \
-        format tidy \
-        docker-build docker-shell docker-test docker-smoke
+.PHONY: configure build test sim backtest clean \
+        kill-switch-drill simulator-drill format tidy
 
 BUILD_DIR ?= build
 BUILD_TYPE ?= Release
-VCPKG_TOOLCHAIN ?= $(VCPKG_ROOT)/scripts/buildsystems/vcpkg.cmake
-PROFILE ?= beta
 DATA ?= data/sample_btc.csv
-PLUGIN_EXT ?= dll
-IMAGE ?= propr-agent
-DOCKER ?= docker
-DOCKER_RUN = $(DOCKER) run --rm -it \
-  -v "$$(pwd):/work" \
-  -v propr-vcpkg:/opt/vcpkg/installed \
-  --env-file .env \
-  -e PROPR_PROFILE=$(PROFILE) \
-  $(IMAGE)
+STRATEGY ?= range_mr
+
+ifneq ($(strip $(VCPKG_ROOT)),)
+  CMAKE_TOOLCHAIN_ARG = -DCMAKE_TOOLCHAIN_FILE=$(VCPKG_ROOT)/scripts/buildsystems/vcpkg.cmake
+endif
 
 configure:
-	cmake -B $(BUILD_DIR) -S . \
-	  -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) \
-	  -DCMAKE_TOOLCHAIN_FILE=$(VCPKG_TOOLCHAIN)
+	cmake -B $(BUILD_DIR) -S . -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) $(CMAKE_TOOLCHAIN_ARG)
 
 build: configure
 	cmake --build $(BUILD_DIR) -j
@@ -35,25 +25,16 @@ kill-switch-drill: build
 simulator-drill: build
 	$(BUILD_DIR)/tests/test_simulator_drill
 
-run: build
-	@if [ "$(PROFILE)" = "live" ] && [ "$(CONFIRM_LIVE)" != "I_UNDERSTAND_THIS_CAN_TRADE" ]; then \
-	  echo "Refusing to run against LIVE without explicit confirmation."; \
-	  echo "Set CONFIRM_LIVE=I_UNDERSTAND_THIS_CAN_TRADE on the make command line."; \
-	  exit 1; \
-	fi
-	$(BUILD_DIR)/app/propr_agent --config config/runtime.yaml --profile $(PROFILE)
+sim: build
+	$(BUILD_DIR)/app/propr_agent --sim --ticks 3000 --seed 7 --strategy $(STRATEGY)
 
 backtest: build
 	$(BUILD_DIR)/backtest/propr_backtest \
-	  --strategy $(BUILD_DIR)/strategies/range_mr/range_mr.$(PLUGIN_EXT) \
-	  --params strategies/range_mr/params.yaml --data $(DATA)
-
-smoke-net: build
-	@test -n "$$PROPR_API_KEY" || (echo "PROPR_API_KEY not set" && exit 1)
-	$(BUILD_DIR)/app/propr_agent --smoke --profile $(PROFILE)
+	  --strategy $(STRATEGY) \
+	  --params strategies/$(STRATEGY)/params.yaml --data $(DATA)
 
 format:
-	find include src strategies tests app \( -name '*.h' -o -name '*.cpp' \) \
+	find include src strategies tests app backtest \( -name '*.h' -o -name '*.cpp' \) \
 	  -print0 | xargs -0 clang-format -i
 
 tidy: build
@@ -62,17 +43,3 @@ tidy: build
 
 clean:
 	rm -rf $(BUILD_DIR)
-
-# --- Dockerized build (use this if vcpkg is not installed locally) ---
-
-docker-build:
-	$(DOCKER) build -t $(IMAGE) .
-
-docker-shell:
-	$(DOCKER_RUN) bash
-
-docker-test:
-	$(DOCKER_RUN) bash -lc "make test"
-
-docker-smoke:
-	$(DOCKER_RUN) bash -lc "make smoke-net PROFILE=$(PROFILE)"

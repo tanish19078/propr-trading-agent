@@ -42,9 +42,9 @@ TEST(Invariants, AnyZeroInputClampsToZero) {
     const Money eq = static_cast<Money>(rng() % usdc(1000));
     const Money daily = static_cast<Money>(rng() % usdc(1000));
     const Money overall = static_cast<Money>(rng() % usdc(1000));
-    if (eq == 0) ASSERT_EQ(p.max_risk(eq, daily, overall), 0);
-    if (daily == 0) ASSERT_EQ(p.max_risk(eq, daily, overall), 0);
-    if (overall == 0) ASSERT_EQ(p.max_risk(eq, daily, overall), 0);
+    if (eq == 0) { ASSERT_EQ(p.max_risk(eq, daily, overall), 0); }
+    if (daily == 0) { ASSERT_EQ(p.max_risk(eq, daily, overall), 0); }
+    if (overall == 0) { ASSERT_EQ(p.max_risk(eq, daily, overall), 0); }
   }
 }
 

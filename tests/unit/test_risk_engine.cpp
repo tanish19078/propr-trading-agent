@@ -92,6 +92,34 @@ TEST(RiskEngineTest, RejectsMissingStop) {
   EXPECT_EQ(d.reason, schemas::v1::RiskReasonV1::InvalidIntent);
 }
 
+TEST(RiskEngineTest, RejectsStopOnWrongSide) {
+  Fixture s;
+  auto bad_long = reasonable_long(60'000.0, 60'500.0);
+  auto d1 = s.engine.evaluate(bad_long);
+  EXPECT_EQ(d1.outcome, schemas::v1::RiskOutcomeV1::Reject);
+  EXPECT_EQ(d1.reason, schemas::v1::RiskReasonV1::InvalidIntent);
+
+  auto bad_short = reasonable_long(60'000.0, 59'500.0);
+  bad_short.kind = schemas::v1::IntentKindV1::OpenShort;
+  auto d2 = s.engine.evaluate(bad_short);
+  EXPECT_EQ(d2.outcome, schemas::v1::RiskOutcomeV1::Reject);
+  EXPECT_EQ(d2.reason, schemas::v1::RiskReasonV1::InvalidIntent);
+}
+
+TEST(RiskEngineTest, RejectsStackingWhenPositionAlreadyOpen) {
+  Fixture s;
+  account::Position p;
+  p.id = core::PositionId{"pos1"};
+  p.asset = {"BTC"};
+  p.quantity = 1'000'000;
+  p.entry_price = 60'000LL * core::kMicroPerUnit;
+  s.account.upsert_position(p);
+
+  auto d = s.engine.evaluate(reasonable_long());
+  EXPECT_EQ(d.outcome, schemas::v1::RiskOutcomeV1::Reject);
+  EXPECT_EQ(d.reason, schemas::v1::RiskReasonV1::InvalidIntent);
+}
+
 TEST(RiskEngineTest, FlattenAllowedInBlind) {
   Fixture s;
   s.sm.transition(propr::app::AppState::Blind);

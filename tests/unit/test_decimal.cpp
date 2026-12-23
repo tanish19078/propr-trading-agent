@@ -2,9 +2,12 @@
 
 #include "propr/core/decimal.h"
 
+using propr::core::format_money_micro;
+using propr::core::format_price_micro;
+using propr::core::format_qty_nano;
 using propr::core::parse_money_micro;
-using propr::core::parse_qty_nano;
 using propr::core::parse_price_micro;
+using propr::core::parse_qty_nano;
 
 TEST(Decimal, IntegerStrings) {
   EXPECT_EQ(parse_money_micro("0").value(), 0);
@@ -38,9 +41,7 @@ TEST(Decimal, RejectsScientificAndJunk) {
 }
 
 TEST(Decimal, RejectsExcessFractionalDigitsForScale) {
-  // micro = 6 digits. 7+ digits silently truncates if we don't reject.
   EXPECT_FALSE(parse_money_micro("0.0000001").has_value());
-  // But trailing zeros beyond scale are fine.
   EXPECT_EQ(parse_money_micro("0.1000000").value(), 100'000);
 }
 
@@ -52,4 +53,13 @@ TEST(Decimal, NanoScaleAcceptsNineDigits) {
 
 TEST(Decimal, PriceAlias) {
   EXPECT_EQ(parse_price_micro("60000.5").value(), 60'000'500'000LL);
+}
+
+TEST(Decimal, FormatRoundtripsCleanly) {
+  EXPECT_EQ(format_money_micro(0), "0");
+  EXPECT_EQ(format_money_micro(5'000'000'000LL), "5000");
+  EXPECT_EQ(format_money_micro(-12'500'000LL), "-12.5");
+  EXPECT_EQ(format_price_micro(60'000'123'456LL), "60000.123456");
+  EXPECT_EQ(format_qty_nano(1'000'000LL), "0.001");
+  EXPECT_EQ(format_qty_nano(100'000LL), "0.0001");
 }

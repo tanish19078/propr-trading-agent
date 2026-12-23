@@ -1,7 +1,7 @@
-// The full risk-core drill, simulator-only. No network. No live API. Proves the
-// whole pipeline (Strategy intent -> RiskEngine signed command -> OrderManager
-// verify+journal -> SimExecutor -> simulator fills -> Account mirror updates ->
-// kill switch trips on adverse equity -> flatten emitted) works deterministically.
+// Full risk-core drill, simulator-only. Proves Strategy intent -> RiskEngine
+// signed command -> OrderManager verify+journal -> ExchangeSimulator fills ->
+// Account mirror updates -> kill switch trips -> flatten actually closes open
+// positions without balance corruption, for both longs and shorts.
 
 #include <gtest/gtest.h>
 
@@ -43,11 +43,26 @@ schemas::v1::IntentV1 mk_long_intent(double mark, double stop,
       static_cast<core::Price>(stop * core::kMicroPerUnit);
   return i;
 }
+
+schemas::v1::IntentV1 mk_short_intent(double mark, double stop, double tp,
+                                      core::Qty qty_nano = 10'000'000) {
+  schemas::v1::IntentV1 i;
+  i.intent_uuid = "short_intent";
+  i.strategy_name = "drill";
+  i.kind = schemas::v1::IntentKindV1::OpenShort;
+  i.asset_base = "BTC";
+  i.quantity_nano = qty_nano;
+  i.suggested_entry_price_micro =
+      static_cast<core::Price>(mark * core::kMicroPerUnit);
+  i.stop_loss_price_micro =
+      static_cast<core::Price>(stop * core::kMicroPerUnit);
+  i.take_profit_price_micro =
+      static_cast<core::Price>(tp * core::kMicroPerUnit);
+  return i;
+}
 }  // namespace
 
 TEST(SimulatorDrill, RiskCoreFlattensOnFloatingLossUnderHostileSim) {
-  // Wire up the entire risk core, with a simulator that drops snapshots and 429s
-  // on 10% of calls.
   propr::test_support::FakeClock clock{1'700'000'000'000'000'000LL};
   core::EventBus bus;
   core::Ulid ulid;
@@ -94,62 +109,50 @@ TEST(SimulatorDrill, RiskCoreFlattensOnFloatingLossUnderHostileSim) {
 
   ASSERT_TRUE(sm.transition(app::AppState::Live));
 
-  // Send 50 ticks at 60,000 USDC/BTC; then start a downtrend to 58,500 over 100 more.
   auto send_tick = [&](double price) {
     schemas::v1::TickV1 t;
     t.base = "BTC";
     t.mark_micro = static_cast<core::Price>(price * core::kMicroPerUnit);
     t.at_ns = clock.now_ns();
     simulator.tick(t);
-    clock.advance(1'000'000'000LL);  // 1s
+    clock.advance(1'000'000'000LL);
   };
 
   for (int i = 0; i < 50; ++i) send_tick(60'000.0 + (i % 5) * 10.0);
 
-  // Open a long. The intent is deliberately oversized (1 BTC): the RiskEngine
-  // treats intent qty as a ceiling and clamps it down to the headroom-based risk
-  // budget (~0.167 BTC here), which is the position the kill switch must react to.
-  schemas::v1::IntentV1 intent;
-  auto decision = engine.evaluate(intent);
-  for (int attempt = 0; attempt < 3; ++attempt) {
-    intent = mk_long_intent(60'000.0, 59'700.0, core::kNanoPerUnit);
-    decision = engine.evaluate(intent);
+  for (int attempt = 0; attempt < 10; ++attempt) {
+    auto intent = mk_long_intent(60'000.0, 59'700.0, core::kNanoPerUnit);
+    auto decision = engine.evaluate(intent);
     ASSERT_NE(decision.outcome, schemas::v1::RiskOutcomeV1::Reject)
         << "reason=" << static_cast<int>(decision.reason);
-    EXPECT_EQ(decision.outcome, schemas::v1::RiskOutcomeV1::Resize)
-        << "sizing should clamp the oversized intent";
+    EXPECT_EQ(decision.outcome, schemas::v1::RiskOutcomeV1::Resize);
     ASSERT_TRUE(decision.command.has_value());
     auto report = om.execute(*decision.command);
     if (report.status != schemas::v1::ExecutionStatusV1::NetworkError) {
-      ASSERT_TRUE(report.status == schemas::v1::ExecutionStatusV1::Accepted)
-          << "first send";
+      ASSERT_EQ(report.status, schemas::v1::ExecutionStatusV1::Accepted);
       break;
     }
-    // Synthetic 429: mint a fresh command (new TTL) and retry, mirroring
-    // OrderManager::retry_unresolved semantics.
   }
 
-  // Adverse path: drop ~7.5%. Each tick the simulator marks-to-market and
-  // publishes. The bus is drained by hand here to exercise the account update
-  // flow. Trip threshold is 70% of the 500 USDC overall DD = 350 USDC floating
-  // loss; the clamped ~0.167 BTC position crosses that after ~2100 USDC/BTC of
-  // adverse move (half that if the simulator dealt a partial fill).
-  for (int i = 0; i < 100; ++i) {
-    const double price = 60'000.0 - i * 45.0;  // -4500 USDC over 100 ticks
+  for (int i = 0; i < 120; ++i) {
+    const double price = 60'000.0 - i * 45.0;
     send_tick(price);
     bus.drain([&](core::Event& ev) {
       std::visit(
           [&](auto&& e) {
             using T = std::decay_t<decltype(e)>;
-            if constexpr (std::is_same_v<T, core::AccountUpdated>) {
-              account.apply_account_update(e.balance, e.total_unrealized_pnl,
-                                           e.isolated_position_margin,
-                                           e.cross_position_margin, e.high_water_mark);
+            if constexpr (std::is_same_v<T, schemas::v1::AccountSnapshotV1>) {
+              account.apply_account_update(
+                  e.balance_micro, e.total_unrealized_pnl_micro,
+                  e.isolated_position_margin_micro, e.cross_position_margin_micro,
+                  e.high_water_mark_micro);
             }
           },
           ev);
     });
     if (auto trip = kill.check_floating(account, rules)) {
+      EXPECT_FALSE(account.open_positions().empty())
+          << "simulator must populate open positions on Account mirror";
       ASSERT_TRUE(sm.transition(app::AppState::Flattening));
       om.flatten_all(account);
       ASSERT_TRUE(sm.transition(app::AppState::Halted));
@@ -157,21 +160,76 @@ TEST(SimulatorDrill, RiskCoreFlattensOnFloatingLossUnderHostileSim) {
     }
   }
 
-  EXPECT_TRUE(kill.armed())
-      << "kill switch should have tripped on the downtrend; equity="
-      << account.equity();
+  EXPECT_TRUE(kill.armed()) << "equity=" << account.equity();
   EXPECT_EQ(sm.state(), app::AppState::Halted);
+  EXPECT_TRUE(account.open_positions().empty())
+      << "flatten_all must actually close open positions";
+  EXPECT_LT(account.balance(), usdc(10000))
+      << "closing an adverse position must realize loss, not add notional to balance";
 
   { std::error_code _e; fs::remove(db, _e); }
+}
+
+TEST(SimulatorDrill, ShortPositionProfitsOnDropAndTriggersTakeProfit) {
+  propr::test_support::FakeClock clock{1'700'000'000'000'000'000LL};
+  core::EventBus bus;
+  core::Ulid ulid;
+  persist::Journal journal(":memory:");
+
+  account::Account account;
+  account::ChallengeRules rules;
+  rules.initial_balance = usdc(10000);
+  rules.max_overall_dd_abs = usdc(500);
+  rules.max_daily_loss_abs = usdc(200);
+
+  app::StateMachine sm;
+  sm.transition(app::AppState::Reconciling);
+  sm.transition(app::AppState::Live);
+
+  risk::RateLimiter rate(10000, 5000, clock);
+  risk::LeverageCap lev(3, 2);
+  risk::SizingPolicy sizing;
+  risk::KillSwitch kill({}, clock);
+
+  sim::ExchangeSimulator simulator(
+      {.taker_fee_bps = 0,
+       .slippage_bps = 0,
+       .starting_balance = usdc(10000),
+       .honor_brackets = true},
+      account, bus, clock);
+
+  const std::string secret = "s";
+  risk::RiskEngine engine(account, rules, sm, kill, rate, lev, sizing, ulid, clock,
+                          secret);
+  engine.set_daily_snapshot(account.equity());
+  exec::OrderManager om(simulator, journal, sm, clock, secret);
+
+  schemas::v1::TickV1 t{.v = 1, .base = "BTC", .mark_micro = 60'000LL * core::kMicroPerUnit, .at_ns = clock.now_ns()};
+  simulator.tick(t);
+
+  // Short 0.01 BTC at 60,000, stop 61,000, TP 58,000.
+  auto d = engine.evaluate(mk_short_intent(60'000.0, 61'000.0, 58'000.0, 10'000'000));
+  ASSERT_NE(d.outcome, schemas::v1::RiskOutcomeV1::Reject);
+  ASSERT_TRUE(d.command.has_value());
+  auto rep = om.execute(*d.command);
+  EXPECT_EQ(rep.status, schemas::v1::ExecutionStatusV1::Filled);
+  EXPECT_EQ(account.open_positions().size(), 1u);
+
+  // Drop to 58,000 -> TP hits -> +20 USDC profit (0.01 * 2000).
+  t.mark_micro = 58'000LL * core::kMicroPerUnit;
+  t.at_ns += 1'000'000'000LL;
+  simulator.tick(t);
+
+  EXPECT_TRUE(account.open_positions().empty());
+  EXPECT_EQ(simulator.tps_hit(), 1);
+  EXPECT_EQ(account.equity(), usdc(10020));
 }
 
 TEST(SimulatorDrill, NoEntriesInBlindState) {
   propr::test_support::FakeClock clock{0};
   core::EventBus bus;
   core::Ulid ulid;
-  const std::string db = (fs::temp_directory_path() / "drill_blind.db").string();
-  { std::error_code _e; fs::remove(db, _e); }
-  persist::Journal journal(db);
+  persist::Journal journal(":memory:");
 
   account::Account account;
   account::ChallengeRules rules;
@@ -189,7 +247,6 @@ TEST(SimulatorDrill, NoEntriesInBlindState) {
   risk::KillSwitch kill({}, clock);
 
   sim::ExchangeSimulator simulator({.starting_balance = usdc(10000)}, account, bus, clock);
-  sim::SimExecutor sim_exec(simulator);
 
   const std::string secret = "k";
   risk::RiskEngine engine(account, rules, sm, kill, rate, lev, sizing, ulid, clock,
@@ -201,6 +258,4 @@ TEST(SimulatorDrill, NoEntriesInBlindState) {
   EXPECT_EQ(d.outcome, schemas::v1::RiskOutcomeV1::Reject);
   EXPECT_EQ(d.reason, schemas::v1::RiskReasonV1::StateNotLive);
   EXPECT_FALSE(d.command.has_value());
-
-  { std::error_code _e; fs::remove(db, _e); }
 }

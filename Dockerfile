@@ -50,4 +50,4 @@ WORKDIR /work
 ENV CMAKE_TOOLCHAIN_FILE=/opt/vcpkg/scripts/buildsystems/vcpkg.cmake
 
 # Default to a help message so accidental `docker run` doesn't do anything destructive.
-CMD ["bash", "-c", "echo 'Usage: docker run --rm -v $(pwd):/work propr-agent make {build,test,smoke-net}'"]
+CMD ["bash", "-c", "echo 'Usage: docker run --rm -v $(pwd):/work propr-agent make {build,test,sim,backtest}'"]
