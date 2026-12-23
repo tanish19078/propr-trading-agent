@@ -9,24 +9,36 @@ namespace propr::schemas {
 
 namespace {
 
-// Zero-heap stack writer with seamless overflow fallback to std::string.
+// Zero-heap 1 KiB stack writer with seamless overflow fallback to std::string.
 class FastBuf {
  public:
   void append_kv(std::string_view label, std::string_view value) {
-    append(label);
-    push('=');
-    append(value);
-    push('\n');
+    const std::size_t need = label.size() + value.size() + 2;
+    if (!overflow_ && len_ + need <= sizeof(stack_)) [[likely]] {
+      char* dst = stack_ + len_;
+      std::memcpy(dst, label.data(), label.size());
+      dst += label.size();
+      *dst++ = '=';
+      if (!value.empty()) {
+        std::memcpy(dst, value.data(), value.size());
+        dst += value.size();
+      }
+      *dst = '\n';
+      len_ += need;
+      return;
+    }
+    ensure_heap();
+    heap_.append(label);
+    heap_.push_back('=');
+    heap_.append(value);
+    heap_.push_back('\n');
   }
 
   void append_kv(std::string_view label, long long value) {
-    append(label);
-    push('=');
     char num[24];
     auto [end, ec] = std::to_chars(num, num + sizeof(num), value);
     (void)ec;
-    append(std::string_view(num, static_cast<std::size_t>(end - num)));
-    push('\n');
+    append_kv(label, std::string_view(num, static_cast<std::size_t>(end - num)));
   }
 
   std::string_view view() const noexcept {
@@ -40,32 +52,13 @@ class FastBuf {
  private:
   void ensure_heap() {
     if (!overflow_) {
-      heap_.reserve(1024);
+      heap_.reserve(2048);
       heap_.assign(stack_, len_);
       overflow_ = true;
     }
   }
 
-  void push(char ch) {
-    if (!overflow_ && len_ < sizeof(stack_)) {
-      stack_[len_++] = ch;
-    } else {
-      ensure_heap();
-      heap_.push_back(ch);
-    }
-  }
-
-  void append(std::string_view sv) {
-    if (!overflow_ && len_ + sv.size() <= sizeof(stack_)) {
-      std::memcpy(stack_ + len_, sv.data(), sv.size());
-      len_ += sv.size();
-    } else {
-      ensure_heap();
-      heap_.append(sv);
-    }
-  }
-
-  char stack_[512];
+  char stack_[1024];
   std::size_t len_{0};
   bool overflow_{false};
   std::string heap_;
@@ -105,11 +98,16 @@ std::string canonical_for_hmac(const v1::OrderCommandV1& c) {
   return b.to_string();
 }
 
+void sign_in_place(v1::OrderCommandV1& cmd, std::string_view secret) {
+  FastBuf b;
+  format_canonical(b, cmd);
+  cmd.hmac_hex.resize(64);
+  core::hmac_sha256_hex_buf(secret, b.view(), cmd.hmac_hex.data());
+}
+
 v1::OrderCommandV1 sign(const v1::OrderCommandV1& cmd, std::string_view secret) {
   auto c = cmd;
-  FastBuf b;
-  format_canonical(b, c);
-  c.hmac_hex = core::hmac_sha256_hex(secret, b.view());
+  sign_in_place(c, secret);
   return c;
 }
 

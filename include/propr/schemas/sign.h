@@ -12,7 +12,10 @@ namespace propr::schemas {
 // from the canonical form (otherwise it would chase its own tail).
 std::string canonical_for_hmac(const v1::OrderCommandV1& c);
 
-// Compute and set the HMAC on a command. Returns the populated command.
+// Compute and set cmd.hmac_hex in place with zero command copy.
+void sign_in_place(v1::OrderCommandV1& cmd, std::string_view secret);
+
+// Compute and set the HMAC on a copy of cmd.
 v1::OrderCommandV1 sign(const v1::OrderCommandV1& cmd, std::string_view secret);
 
 // Verify a command's HMAC. Returns true iff the recomputed HMAC matches.

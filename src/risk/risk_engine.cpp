@@ -83,7 +83,8 @@ OrderCommandV1 RiskEngine::build_signed_command_(const IntentV1& intent,
   c.issued_at_ns = now_ns;
   c.expires_at_ns =
       now_ns + static_cast<core::Nanos>(cfg_.command_ttl_ms) * 1'000'000LL;
-  return schemas::sign(c, hmac_secret_);
+  schemas::sign_in_place(c, hmac_secret_);
+  return c;
 }
 
 RiskDecisionV1 RiskEngine::evaluate(const IntentV1& intent) {

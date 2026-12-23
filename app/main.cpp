@@ -66,17 +66,17 @@ int run_benchmarks(const propr::config::RuntimeConfig& cfg) {
     cmd.stop_trigger_price_micro = 59'500'000'000LL;
     cmd.tp_price_micro = 61'000'000'000LL;
     int verified = 0;
+    std::string ids[5];
     const auto t0 = Clock::now();
     for (int i = 0; i < N; ++i) {
-      std::string ids[5];
       ulid.next_batch(ids, 5);
-      cmd.command_uuid = std::move(ids[0]);
-      cmd.order_group_id = std::move(ids[1]);
-      cmd.entry_intent_id = std::move(ids[2]);
-      cmd.stop_intent_id = std::move(ids[3]);
-      cmd.tp_intent_id = std::move(ids[4]);
-      auto signed_cmd = propr::schemas::sign(cmd, "bench-secret");
-      verified += propr::schemas::verify(signed_cmd, "bench-secret") ? 1 : 0;
+      cmd.command_uuid.assign(ids[0]);
+      cmd.order_group_id.assign(ids[1]);
+      cmd.entry_intent_id.assign(ids[2]);
+      cmd.stop_intent_id = ids[3];
+      cmd.tp_intent_id = ids[4];
+      propr::schemas::sign_in_place(cmd, "bench-secret");
+      verified += propr::schemas::verify(cmd, "bench-secret") ? 1 : 0;
     }
     const double ns = static_cast<double>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - t0).count());
