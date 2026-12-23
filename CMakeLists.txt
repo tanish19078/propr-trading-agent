@@ -13,6 +13,7 @@ endif()
 option(PROPR_WERROR "Treat warnings as errors" OFF)
 option(PROPR_NATIVE_ARCH "Enable -march=native in Release builds" ON)
 option(PROPR_LTO "Enable link-time optimization in Release builds" ON)
+option(PROPR_ENABLE_HYPERLIQUID "Build optional Hyperliquid Perps live OrderExecutor" ON)
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   add_compile_options(
@@ -103,6 +104,30 @@ target_link_libraries(propr_core
     unofficial::concurrentqueue::concurrentqueue
 )
 
+# Optional live exchange adapter (layered on top of propr_core; core remains zero-network-dep).
+set(PROPR_HYPERLIQUID_ENABLED OFF)
+if(PROPR_ENABLE_HYPERLIQUID)
+  find_package(CURL QUIET)
+  find_package(OpenSSL QUIET)
+  if(CURL_FOUND AND OpenSSL_FOUND)
+    file(GLOB PROPR_HYPERLIQUID_SRC CONFIGURE_DEPENDS src/venue/*.cpp)
+    if(PROPR_HYPERLIQUID_SRC)
+      add_library(propr_hyperliquid STATIC ${PROPR_HYPERLIQUID_SRC})
+      target_link_libraries(propr_hyperliquid
+        PUBLIC
+          propr_core
+        PRIVATE
+          CURL::libcurl
+          OpenSSL::Crypto
+      )
+      set(PROPR_HYPERLIQUID_ENABLED ON)
+      message(STATUS "Hyperliquid live OrderExecutor enabled (CURL + OpenSSL found)")
+    endif()
+  else()
+    message(STATUS "Hyperliquid live OrderExecutor skipped (CURL_FOUND=${CURL_FOUND}, OpenSSL_FOUND=${OpenSSL_FOUND})")
+  endif()
+endif()
+
 add_subdirectory(app)
 add_subdirectory(backtest)
 
@@ -110,7 +135,11 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release" AND PROPR_LTO)
   include(CheckIPOSupported)
   check_ipo_supported(RESULT PROPR_IPO_OK OUTPUT PROPR_IPO_ERR)
   if(PROPR_IPO_OK)
-    set_target_properties(propr_core propr_agent propr_backtest
+    set(PROPR_LTO_TARGETS propr_core propr_agent propr_backtest)
+    if(TARGET propr_hyperliquid)
+      list(APPEND PROPR_LTO_TARGETS propr_hyperliquid)
+    endif()
+    set_target_properties(${PROPR_LTO_TARGETS}
       PROPERTIES INTERPROCEDURAL_OPTIMIZATION TRUE)
   endif()
 endif()
