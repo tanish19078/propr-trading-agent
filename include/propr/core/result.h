@@ -12,6 +12,7 @@ struct Error {
     ConfigError,
     StateError,
     NotFound,
+    NetworkError,
     Unknown,
   };
   Code code{Code::Unknown};
@@ -32,6 +33,13 @@ class Result {
   const T& value() const { return std::get<T>(storage_); }
   T& operator*() { return value(); }
   const T& operator*() const { return value(); }
+  T* operator->() { return &value(); }
+  const T* operator->() const { return &value(); }
+
+  template <typename U>
+  T value_or(U&& fallback) const {
+    return has_value() ? value() : static_cast<T>(std::forward<U>(fallback));
+  }
 
   const Error& error() const { return std::get<Error>(storage_); }
 
