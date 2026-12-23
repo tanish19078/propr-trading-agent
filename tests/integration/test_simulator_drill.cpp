@@ -22,7 +22,6 @@
 #include "propr/risk/sizing_policy.h"
 #include "propr/schemas/v1.h"
 #include "propr/sim/exchange_simulator.h"
-#include "propr/sim/sim_executor.h"
 
 namespace fs = std::filesystem;
 using namespace propr;
@@ -99,13 +98,12 @@ TEST(SimulatorDrill, RiskCoreFlattensOnFloatingLossUnderHostileSim) {
       .starting_balance = usdc(10000),
   };
   sim::ExchangeSimulator simulator(sim_cfg, account, bus, clock);
-  sim::SimExecutor sim_exec(simulator);
 
   const std::string secret = "drill-secret";
   risk::RiskEngine engine(account, rules, sm, kill, rate, lev, sizing, ulid, clock,
                           secret, {.max_slippage_bps = 20, .command_ttl_ms = 5000});
   engine.set_daily_snapshot(account.equity());
-  exec::OrderManager om(sim_exec, journal, sm, clock, secret);
+  exec::OrderManager om(simulator, journal, sm, clock, secret);
 
   ASSERT_TRUE(sm.transition(app::AppState::Live));
 

@@ -19,7 +19,6 @@
 #include "propr/persist/journal.h"
 #include "propr/risk/kill_switch.h"
 #include "propr/sim/exchange_simulator.h"
-#include "propr/sim/sim_executor.h"
 
 namespace fs = std::filesystem;
 using namespace propr;
@@ -46,9 +45,8 @@ TEST(KillSwitchDrill, AdverseTickTripsAndFlatten) {
 
   sim::SimConfig sim_cfg{.starting_balance = core::usdc(10000)};
   sim::ExchangeSimulator simulator(sim_cfg, account, bus, clock);
-  sim::SimExecutor sim_exec(simulator);
 
-  exec::OrderManager om(sim_exec, journal, sm, clock, "ks-secret");
+  exec::OrderManager om(simulator, journal, sm, clock, "ks-secret");
 
   // Open a position via the simulator directly (no strategy/risk engine in this
   // narrow test - we only care about the flatten path).

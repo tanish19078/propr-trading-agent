@@ -1,10 +1,10 @@
-.PHONY: configure build test sim backtest clean \
-        kill-switch-drill simulator-drill format tidy
+.PHONY: configure build test sim bench backtest clean \
+        kill-switch-drill simulator-drill strategy-sim format tidy
 
 BUILD_DIR ?= build
 BUILD_TYPE ?= Release
 DATA ?= data/sample_btc.csv
-STRATEGY ?= range_mr
+STRATEGY ?= adaptive
 
 ifneq ($(strip $(VCPKG_ROOT)),)
   CMAKE_TOOLCHAIN_ARG = -DCMAKE_TOOLCHAIN_FILE=$(VCPKG_ROOT)/scripts/buildsystems/vcpkg.cmake
@@ -24,6 +24,12 @@ kill-switch-drill: build
 
 simulator-drill: build
 	$(BUILD_DIR)/tests/test_simulator_drill
+
+strategy-sim: build
+	$(BUILD_DIR)/tests/test_strategy_sim
+
+bench: build
+	$(BUILD_DIR)/app/propr_agent --bench
 
 sim: build
 	$(BUILD_DIR)/app/propr_agent --sim --ticks 3000 --seed 7 --strategy $(STRATEGY)

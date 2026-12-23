@@ -35,7 +35,7 @@ jobs:
           restore-keys: vcpkg-${{ runner.os }}-
 
       - name: Configure
-        run: cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
+        run: cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DPROPR_WERROR=ON -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
 
       - name: Build
         run: cmake --build build -j$(nproc)
@@ -45,18 +45,20 @@ jobs:
           set -o pipefail
           ctest --test-dir build --output-on-failure 2>&1 | tee /tmp/ctest_output.txt
 
-      - name: Kill-switch drill (release gate)
-        run: ./build/tests/test_kill_switch_drill
+      - name: Release-gate drills & strategy sim
+        run: |
+          ./build/tests/test_kill_switch_drill
+          ./build/tests/test_simulator_drill
+          ./build/tests/test_strategy_sim
 
-      - name: Simulator drill (release gate)
-        run: ./build/tests/test_simulator_drill
-
-      - name: Simulator session smoke (--sim)
-        run: ./build/app/propr_agent --sim --ticks 500 --seed 13
+      - name: Simulator & benchmark smoke (--sim / --bench)
+        run: |
+          ./build/app/propr_agent --sim --ticks 500 --seed 13
+          ./build/app/propr_agent --bench
 
       - name: Backtest smoke on generated sample
         run: |
           ./build/backtest/propr_backtest --gen-sample 1000 data/sample_btc.csv
           ./build/backtest/propr_backtest \
-            --strategy range_mr \
-            --params strategies/range_mr/params.yaml --data data/sample_btc.csv
+            --strategy adaptive \
+            --params strategies/adaptive/params.yaml --data data/sample_btc.csv

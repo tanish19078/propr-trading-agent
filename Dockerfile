@@ -26,7 +26,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       autoconf \
       automake \
       libtool \
-      libssl-dev \
       libsqlite3-dev \
       jq \
       vim-tiny \

@@ -4,11 +4,11 @@
 
 namespace propr::exec {
 
-// Interface for "the thing that actually places an order". Two implementations:
-//   - PropreHttpExecutor: wraps net::HttpClient, talks to api.propr.xyz.
-//   - sim::SimulatorExecutor: in-process simulator with controllable misbehaviour.
+// Venue-agnostic execution boundary. Implementations:
+//   - sim::ExchangeSimulator: deterministic in-process perp simulator.
+//   - Any future live exchange/broker API adapter.
 //
-// OrderManager holds an OrderExecutor*; tests/backtests inject the simulator.
+// OrderManager holds an OrderExecutor& and never depends on a concrete venue.
 class OrderExecutor {
  public:
   virtual ~OrderExecutor() = default;
