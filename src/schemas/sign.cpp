@@ -117,10 +117,12 @@ bool verify(const v1::OrderCommandV1& cmd, std::string_view secret) {
   if (cmd.hmac_hex.size() != 64) return false;
   FastBuf b;
   format_canonical(b, cmd);
-  const std::string expected = core::hmac_sha256_hex(secret, b.view());
+  char expected[64];
+  core::hmac_sha256_hex_buf(secret, b.view(), expected);
   unsigned diff = 0;
   for (std::size_t i = 0; i < 64; ++i) {
-    diff |= static_cast<unsigned>(expected[i]) ^ static_cast<unsigned>(cmd.hmac_hex[i]);
+    diff |= static_cast<unsigned>(static_cast<unsigned char>(expected[i])) ^
+            static_cast<unsigned>(static_cast<unsigned char>(cmd.hmac_hex[i]));
   }
   return diff == 0;
 }

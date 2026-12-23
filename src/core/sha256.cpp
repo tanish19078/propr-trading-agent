@@ -1,12 +1,20 @@
 #include "propr/core/sha256.h"
 
+#include <algorithm>
 #include <cstring>
+
+#if defined(__SHA__) && defined(__SSE4_1__)
+#include <immintrin.h>
+#define PROPR_HAVE_SHA_NI 1
+#else
+#define PROPR_HAVE_SHA_NI 0
+#endif
 
 namespace propr::core {
 
 namespace {
 
-constexpr std::uint32_t kK[64] = {
+alignas(16) constexpr std::uint32_t kK[64] = {
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
     0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
     0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
@@ -19,11 +27,72 @@ constexpr std::uint32_t kK[64] = {
     0xc67178f2,
 };
 
-inline std::uint32_t rotr(std::uint32_t x, int n) { return (x >> n) | (x << (32 - n)); }
+#if !PROPR_HAVE_SHA_NI
+inline std::uint32_t rotr(std::uint32_t x, int n) noexcept {
+  return (x >> n) | (x << (32 - n));
+}
+
+inline std::uint32_t load_be32(const std::uint8_t* p) noexcept {
+  std::uint32_t v;
+  std::memcpy(&v, p, sizeof(v));
+#if defined(__GNUC__) || defined(__clang__)
+  return __builtin_bswap32(v);
+#else
+  return (static_cast<std::uint32_t>(p[0]) << 24) |
+         (static_cast<std::uint32_t>(p[1]) << 16) |
+         (static_cast<std::uint32_t>(p[2]) << 8) |
+         static_cast<std::uint32_t>(p[3]);
+#endif
+}
+#endif
+
+inline void write_hex(const std::uint8_t* data, std::size_t n, char* out) noexcept {
+  static constexpr char kHex[16] = {
+      '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'};
+  for (std::size_t i = 0; i < n; ++i) {
+    out[i * 2] = kHex[(data[i] >> 4) & 0xF];
+    out[i * 2 + 1] = kHex[data[i] & 0xF];
+  }
+}
+
+// Per-thread 1-entry HMAC key cache storing pre-hashed ipad and opad midstates.
+// Cuts SHA-256 block compressions in half for repeated signs/verifies under the
+// same session secret.
+struct HmacKeyCache {
+  std::string key;
+  Sha256 inner_base;
+  Sha256 outer_base;
+  bool valid{false};
+
+  void prepare(std::string_view k_sv) noexcept {
+    if (valid && key == k_sv) return;
+    constexpr std::size_t kBlock = 64;
+    std::uint8_t k[kBlock] = {0};
+    if (k_sv.size() > kBlock) {
+      auto d = Sha256::digest(k_sv);
+      std::memcpy(k, d.data(), d.size());
+    } else if (!k_sv.empty()) {
+      std::memcpy(k, k_sv.data(), k_sv.size());
+    }
+    std::uint8_t ipad[kBlock], opad[kBlock];
+    for (std::size_t i = 0; i < kBlock; ++i) {
+      ipad[i] = static_cast<std::uint8_t>(k[i] ^ 0x36);
+      opad[i] = static_cast<std::uint8_t>(k[i] ^ 0x5c);
+    }
+    inner_base = Sha256{};
+    inner_base.update(ipad, kBlock);
+    outer_base = Sha256{};
+    outer_base.update(opad, kBlock);
+    key.assign(k_sv.data(), k_sv.size());
+    valid = true;
+  }
+};
+
+thread_local HmacKeyCache g_hmac_cache;
 
 }  // namespace
 
-Sha256::Sha256() {
+Sha256::Sha256() noexcept {
   state_[0] = 0x6a09e667;
   state_[1] = 0xbb67ae85;
   state_[2] = 0x3c6ef372;
@@ -34,13 +103,87 @@ Sha256::Sha256() {
   state_[7] = 0x5be0cd19;
 }
 
-void Sha256::transform_(const std::uint8_t* block) {
+void Sha256::transform_(const std::uint8_t* block) noexcept {
+#if PROPR_HAVE_SHA_NI
+  const __m128i shuf_mask =
+      _mm_set_epi64x(0x0c0d0e0f08090a0bULL, 0x0405060700010203ULL);
+
+  __m128i tmp = _mm_loadu_si128(reinterpret_cast<const __m128i*>(state_));
+  __m128i state1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(state_ + 4));
+  tmp = _mm_shuffle_epi32(tmp, 0xB1);
+  state1 = _mm_shuffle_epi32(state1, 0x1B);
+  __m128i state0 = _mm_alignr_epi8(tmp, state1, 8);
+  state1 = _mm_blend_epi16(state1, tmp, 0xF0);
+
+  const __m128i abef_save = state0;
+  const __m128i cdgh_save = state1;
+
+  auto rounds4 = [&](__m128i m, int k_idx) noexcept {
+    __m128i msg = _mm_add_epi32(
+        m, _mm_load_si128(reinterpret_cast<const __m128i*>(kK + k_idx)));
+    state1 = _mm_sha256rnds2_epu32(state1, state0, msg);
+    msg = _mm_shuffle_epi32(msg, 0x0E);
+    state0 = _mm_sha256rnds2_epu32(state0, state1, msg);
+  };
+
+  __m128i msg0 = _mm_shuffle_epi8(
+      _mm_loadu_si128(reinterpret_cast<const __m128i*>(block + 0)), shuf_mask);
+  rounds4(msg0, 0);
+
+  __m128i msg1 = _mm_shuffle_epi8(
+      _mm_loadu_si128(reinterpret_cast<const __m128i*>(block + 16)), shuf_mask);
+  rounds4(msg1, 4);
+  msg0 = _mm_sha256msg1_epu32(msg0, msg1);
+
+  __m128i msg2 = _mm_shuffle_epi8(
+      _mm_loadu_si128(reinterpret_cast<const __m128i*>(block + 32)), shuf_mask);
+  rounds4(msg2, 8);
+  msg1 = _mm_sha256msg1_epu32(msg1, msg2);
+
+  __m128i msg3 = _mm_shuffle_epi8(
+      _mm_loadu_si128(reinterpret_cast<const __m128i*>(block + 48)), shuf_mask);
+  rounds4(msg3, 12);
+
+  auto step = [&](__m128i& m_cur, __m128i& m_prev1, __m128i& m_prev2,
+                  __m128i& m_prev3, int k_idx) noexcept {
+    const __m128i t = _mm_alignr_epi8(m_prev3, m_prev2, 4);
+    m_cur = _mm_add_epi32(m_cur, t);
+    m_cur = _mm_sha256msg2_epu32(m_cur, m_prev3);
+    rounds4(m_cur, k_idx);
+    m_prev2 = _mm_sha256msg1_epu32(m_prev2, m_prev3);
+  };
+
+  step(msg0, msg1, msg2, msg3, 16);
+  step(msg1, msg2, msg3, msg0, 20);
+  step(msg2, msg3, msg0, msg1, 24);
+  step(msg3, msg0, msg1, msg2, 28);
+  step(msg0, msg1, msg2, msg3, 32);
+  step(msg1, msg2, msg3, msg0, 36);
+  step(msg2, msg3, msg0, msg1, 40);
+  step(msg3, msg0, msg1, msg2, 44);
+  step(msg0, msg1, msg2, msg3, 48);
+  step(msg1, msg2, msg3, msg0, 52);
+
+  // Last 8 rounds (56..63): no further message schedule words needed.
+  msg2 = _mm_sha256msg2_epu32(_mm_add_epi32(msg2, _mm_alignr_epi8(msg1, msg0, 4)), msg1);
+  rounds4(msg2, 56);
+  msg3 = _mm_sha256msg2_epu32(_mm_add_epi32(msg3, _mm_alignr_epi8(msg2, msg1, 4)), msg2);
+  rounds4(msg3, 60);
+
+  state0 = _mm_add_epi32(state0, abef_save);
+  state1 = _mm_add_epi32(state1, cdgh_save);
+
+  tmp = _mm_shuffle_epi32(state0, 0x1B);
+  state1 = _mm_shuffle_epi32(state1, 0xB1);
+  state0 = _mm_blend_epi16(tmp, state1, 0xF0);
+  state1 = _mm_alignr_epi8(state1, tmp, 8);
+
+  _mm_storeu_si128(reinterpret_cast<__m128i*>(state_), state0);
+  _mm_storeu_si128(reinterpret_cast<__m128i*>(state_ + 4), state1);
+#else
   std::uint32_t w[64];
   for (int i = 0; i < 16; ++i) {
-    w[i] = (static_cast<std::uint32_t>(block[i * 4]) << 24) |
-           (static_cast<std::uint32_t>(block[i * 4 + 1]) << 16) |
-           (static_cast<std::uint32_t>(block[i * 4 + 2]) << 8) |
-           static_cast<std::uint32_t>(block[i * 4 + 3]);
+    w[i] = load_be32(block + i * 4);
   }
   for (int i = 16; i < 64; ++i) {
     const std::uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
@@ -73,32 +216,40 @@ void Sha256::transform_(const std::uint8_t* block) {
   state_[5] += f;
   state_[6] += g;
   state_[7] += h;
+#endif
 }
 
-void Sha256::update(const void* data, std::size_t len) {
+void Sha256::update(const void* data, std::size_t len) noexcept {
   const auto* p = static_cast<const std::uint8_t*>(data);
   bit_count_ += static_cast<std::uint64_t>(len) * 8;
-  while (len > 0) {
-    const std::size_t take = std::min(len, sizeof(buf_) - buf_len_);
-    std::memcpy(buf_ + buf_len_, p, take);
-    buf_len_ += take;
-    p += take;
-    len -= take;
-    if (buf_len_ == sizeof(buf_)) {
-      transform_(buf_);
-      buf_len_ = 0;
-    }
+  if (buf_len_ > 0 && buf_len_ + len >= sizeof(buf_)) {
+    const std::size_t fill = sizeof(buf_) - buf_len_;
+    std::memcpy(buf_ + buf_len_, p, fill);
+    transform_(buf_);
+    p += fill;
+    len -= fill;
+    buf_len_ = 0;
+  }
+  while (len >= sizeof(buf_)) {
+    transform_(p);
+    p += sizeof(buf_);
+    len -= sizeof(buf_);
+  }
+  if (len > 0) {
+    std::memcpy(buf_ + buf_len_, p, len);
+    buf_len_ += len;
   }
 }
 
-std::array<std::uint8_t, 32> Sha256::finalize() {
+std::array<std::uint8_t, 32> Sha256::finalize() noexcept {
   buf_[buf_len_++] = 0x80;
   if (buf_len_ > 56) {
-    while (buf_len_ < 64) buf_[buf_len_++] = 0;
+    std::memset(buf_ + buf_len_, 0, 64 - buf_len_);
     transform_(buf_);
     buf_len_ = 0;
   }
-  while (buf_len_ < 56) buf_[buf_len_++] = 0;
+  std::memset(buf_ + buf_len_, 0, 56 - buf_len_);
+  buf_len_ = 56;
   for (int i = 7; i >= 0; --i) {
     buf_[buf_len_++] = static_cast<std::uint8_t>((bit_count_ >> (i * 8)) & 0xff);
   }
@@ -113,7 +264,7 @@ std::array<std::uint8_t, 32> Sha256::finalize() {
   return out;
 }
 
-std::array<std::uint8_t, 32> Sha256::digest(std::string_view s) {
+std::array<std::uint8_t, 32> Sha256::digest(std::string_view s) noexcept {
   Sha256 h;
   h.update(s.data(), s.size());
   return h.finalize();
@@ -125,40 +276,28 @@ std::string Sha256::hex(std::string_view s) {
 }
 
 std::string to_hex(const std::uint8_t* data, std::size_t n) {
-  static const char* kHex = "0123456789abcdef";
-  std::string out;
-  out.resize(n * 2);
-  for (std::size_t i = 0; i < n; ++i) {
-    out[i * 2] = kHex[(data[i] >> 4) & 0xF];
-    out[i * 2 + 1] = kHex[data[i] & 0xF];
-  }
+  std::string out(n * 2, '\0');
+  write_hex(data, n, out.data());
   return out;
 }
 
-std::string hmac_sha256_hex(std::string_view key, std::string_view message) {
-  constexpr std::size_t kBlock = 64;
-  std::uint8_t k[kBlock] = {0};
-  if (key.size() > kBlock) {
-    auto d = Sha256::digest(key);
-    std::memcpy(k, d.data(), d.size());
-  } else {
-    std::memcpy(k, key.data(), key.size());
-  }
-  std::uint8_t ipad[kBlock], opad[kBlock];
-  for (std::size_t i = 0; i < kBlock; ++i) {
-    ipad[i] = static_cast<std::uint8_t>(k[i] ^ 0x36);
-    opad[i] = static_cast<std::uint8_t>(k[i] ^ 0x5c);
-  }
-  Sha256 inner;
-  inner.update(ipad, kBlock);
+void hmac_sha256_hex_buf(std::string_view key, std::string_view message,
+                         char out[64]) noexcept {
+  g_hmac_cache.prepare(key);
+  Sha256 inner = g_hmac_cache.inner_base;
   inner.update(message.data(), message.size());
-  auto inner_d = inner.finalize();
+  const auto inner_d = inner.finalize();
 
-  Sha256 outer;
-  outer.update(opad, kBlock);
+  Sha256 outer = g_hmac_cache.outer_base;
   outer.update(inner_d.data(), inner_d.size());
-  auto out = outer.finalize();
-  return to_hex(out.data(), out.size());
+  const auto digest = outer.finalize();
+  write_hex(digest.data(), digest.size(), out);
+}
+
+std::string hmac_sha256_hex(std::string_view key, std::string_view message) {
+  std::string out(64, '\0');
+  hmac_sha256_hex_buf(key, message, out.data());
+  return out;
 }
 
 }  // namespace propr::core
