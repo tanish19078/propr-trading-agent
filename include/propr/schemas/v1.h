@@ -10,7 +10,7 @@
 
 #include <optional>
 #include <string>
-#include <type_traits>
+#include <utility>
 
 #include "propr/core/types.h"
 
@@ -58,54 +58,33 @@ enum class KillSwitchReasonV1 {
 enum class ReconcileFieldV1 { Balance, Positions, OpenOrders };
 
 NLOHMANN_JSON_SERIALIZE_ENUM(IntentKindV1,
-                             {{IntentKindV1::OpenLong, "open_long"},
-                              {IntentKindV1::OpenShort, "open_short"},
-                              {IntentKindV1::ClosePosition, "close_position"},
-                              {IntentKindV1::CancelAll, "cancel_all"},
-                              {IntentKindV1::Flatten, "flatten"}})
-
-NLOHMANN_JSON_SERIALIZE_ENUM(RiskOutcomeV1, {{RiskOutcomeV1::Approve, "approve"},
-                                             {RiskOutcomeV1::Resize, "resize"},
-                                             {RiskOutcomeV1::Reject, "reject"}})
-
+    {{IntentKindV1::OpenLong, "open_long"}, {IntentKindV1::OpenShort, "open_short"},
+     {IntentKindV1::ClosePosition, "close_position"}, {IntentKindV1::CancelAll, "cancel_all"},
+     {IntentKindV1::Flatten, "flatten"}})
+NLOHMANN_JSON_SERIALIZE_ENUM(RiskOutcomeV1,
+    {{RiskOutcomeV1::Approve, "approve"}, {RiskOutcomeV1::Resize, "resize"},
+     {RiskOutcomeV1::Reject, "reject"}})
 NLOHMANN_JSON_SERIALIZE_ENUM(RiskReasonV1,
-                             {{RiskReasonV1::Approved, "approved"},
-                              {RiskReasonV1::StateNotLive, "state_not_live"},
-                              {RiskReasonV1::KillSwitchArmed, "kill_switch_armed"},
-                              {RiskReasonV1::RateLimited, "rate_limited"},
-                              {RiskReasonV1::LeverageExceeded, "leverage_exceeded"},
-                              {RiskReasonV1::MarginInsufficient, "margin_insufficient"},
-                              {RiskReasonV1::SizeClampedToZero, "size_clamped_to_zero"},
-                              {RiskReasonV1::InvalidIntent, "invalid_intent"}})
-
+    {{RiskReasonV1::Approved, "approved"}, {RiskReasonV1::StateNotLive, "state_not_live"},
+     {RiskReasonV1::KillSwitchArmed, "kill_switch_armed"}, {RiskReasonV1::RateLimited, "rate_limited"},
+     {RiskReasonV1::LeverageExceeded, "leverage_exceeded"}, {RiskReasonV1::MarginInsufficient, "margin_insufficient"},
+     {RiskReasonV1::SizeClampedToZero, "size_clamped_to_zero"}, {RiskReasonV1::InvalidIntent, "invalid_intent"}})
 NLOHMANN_JSON_SERIALIZE_ENUM(ExecutionStatusV1,
-                             {{ExecutionStatusV1::Accepted, "accepted"},
-                              {ExecutionStatusV1::RejectedExpired, "rejected_expired"},
-                              {ExecutionStatusV1::RejectedBadHmac, "rejected_bad_hmac"},
-                              {ExecutionStatusV1::RejectedNotLive, "rejected_not_live"},
-                              {ExecutionStatusV1::Filled, "filled"},
-                              {ExecutionStatusV1::PartiallyFilled, "partially_filled"},
-                              {ExecutionStatusV1::Cancelled, "cancelled"},
-                              {ExecutionStatusV1::NetworkError, "network_error"}})
-
+    {{ExecutionStatusV1::Accepted, "accepted"}, {ExecutionStatusV1::RejectedExpired, "rejected_expired"},
+     {ExecutionStatusV1::RejectedBadHmac, "rejected_bad_hmac"}, {ExecutionStatusV1::RejectedNotLive, "rejected_not_live"},
+     {ExecutionStatusV1::Filled, "filled"}, {ExecutionStatusV1::PartiallyFilled, "partially_filled"},
+     {ExecutionStatusV1::Cancelled, "cancelled"}, {ExecutionStatusV1::NetworkError, "network_error"}})
 NLOHMANN_JSON_SERIALIZE_ENUM(PositionStatusV1,
-                             {{PositionStatusV1::Opened, "opened"},
-                              {PositionStatusV1::Updated, "updated"},
-                              {PositionStatusV1::Closed, "closed"},
-                              {PositionStatusV1::Liquidated, "liquidated"},
-                              {PositionStatusV1::TakeProfitHit, "tp_hit"},
-                              {PositionStatusV1::StopLossHit, "sl_hit"}})
-
+    {{PositionStatusV1::Opened, "opened"}, {PositionStatusV1::Updated, "updated"},
+     {PositionStatusV1::Closed, "closed"}, {PositionStatusV1::Liquidated, "liquidated"},
+     {PositionStatusV1::TakeProfitHit, "tp_hit"}, {PositionStatusV1::StopLossHit, "sl_hit"}})
 NLOHMANN_JSON_SERIALIZE_ENUM(KillSwitchReasonV1,
-                             {{KillSwitchReasonV1::FloatingLossExceeded, "floating_loss"},
-                              {KillSwitchReasonV1::DailyLossExceeded, "daily_loss"},
-                              {KillSwitchReasonV1::WsDisconnected, "ws_disconnected"},
-                              {KillSwitchReasonV1::ReconcileDivergence, "reconcile_divergence"},
-                              {KillSwitchReasonV1::ManualHalt, "manual_halt"}})
-
-NLOHMANN_JSON_SERIALIZE_ENUM(ReconcileFieldV1, {{ReconcileFieldV1::Balance, "balance"},
-                                                {ReconcileFieldV1::Positions, "positions"},
-                                                {ReconcileFieldV1::OpenOrders, "open_orders"}})
+    {{KillSwitchReasonV1::FloatingLossExceeded, "floating_loss"}, {KillSwitchReasonV1::DailyLossExceeded, "daily_loss"},
+     {KillSwitchReasonV1::WsDisconnected, "ws_disconnected"}, {KillSwitchReasonV1::ReconcileDivergence, "reconcile_divergence"},
+     {KillSwitchReasonV1::ManualHalt, "manual_halt"}})
+NLOHMANN_JSON_SERIALIZE_ENUM(ReconcileFieldV1,
+    {{ReconcileFieldV1::Balance, "balance"}, {ReconcileFieldV1::Positions, "positions"},
+     {ReconcileFieldV1::OpenOrders, "open_orders"}})
 
 struct TickV1 {
   int v{kVersion};
@@ -125,11 +104,7 @@ struct AccountSnapshotV1 {
   core::Money isolated_position_margin_micro{0};
   core::Money cross_position_margin_micro{0};
   core::Money high_water_mark_micro{0};
-  bool has_balance{false};
-  bool has_upnl{false};
-  bool has_iso{false};
-  bool has_xpm{false};
-  bool has_hwm{false};
+  bool has_balance{false}, has_upnl{false}, has_iso{false}, has_xpm{false}, has_hwm{false};
   core::Nanos at_ns{0};
 };
 
@@ -254,284 +229,187 @@ struct WsStatusV1 {
 namespace detail {
 template <typename T>
 void jget(const nlohmann::json& j, const char* key, T& target, T def = T{}) {
-  auto it = j.find(key);
-  if (it != j.end() && !it->is_null())
-    it->get_to(target);
-  else
-    target = std::move(def);
+  const auto it = j.find(key);
+  if (it != j.end() && !it->is_null()) it->get_to(target);
+  else target = std::move(def);
 }
 
 template <typename T>
 void jopt(const nlohmann::json& j, const char* key, std::optional<T>& target) {
-  auto it = j.find(key);
-  if (it != j.end() && !it->is_null())
-    target = it->get<T>();
-  else
-    target.reset();
+  const auto it = j.find(key);
+  if (it != j.end() && !it->is_null()) target = it->get<T>();
+  else target.reset();
 }
 }  // namespace detail
 
-inline void to_json(nlohmann::json& j, const TickV1& t) {
-  j = {{"v", t.v},        {"base", t.base}, {"mark", t.mark_micro},
-       {"bid", t.bid_micro}, {"ask", t.ask_micro}, {"at_ns", t.at_ns}};
+#define PROPR_G(k, f) detail::jget(j, k, x.f)
+#define PROPR_GD(k, f, d) detail::jget(j, k, x.f, d)
+#define PROPR_O(k, f) detail::jopt(j, k, x.f)
+#define PROPR_PO(k, f) do { if (x.f) j[k] = *x.f; } while (0)
+
+inline void to_json(nlohmann::json& j, const TickV1& x) {
+  j = {{"v", x.v}, {"base", x.base}, {"mark", x.mark_micro},
+       {"bid", x.bid_micro}, {"ask", x.ask_micro}, {"at_ns", x.at_ns}};
 }
-inline void from_json(const nlohmann::json& j, TickV1& t) {
-  detail::jget(j, "v", t.v, kVersion);
-  detail::jget(j, "base", t.base);
-  detail::jget(j, "mark", t.mark_micro);
-  detail::jget(j, "bid", t.bid_micro);
-  detail::jget(j, "ask", t.ask_micro);
-  detail::jget(j, "at_ns", t.at_ns);
+inline void from_json(const nlohmann::json& j, TickV1& x) {
+  PROPR_GD("v", v, kVersion); PROPR_G("base", base); PROPR_G("mark", mark_micro);
+  PROPR_G("bid", bid_micro); PROPR_G("ask", ask_micro); PROPR_G("at_ns", at_ns);
 }
 
-inline void to_json(nlohmann::json& j, const AccountSnapshotV1& a) {
-  j = {{"v", a.v},
-       {"account_id", a.account_id},
-       {"source", a.source},
-       {"balance", a.balance_micro},
-       {"upnl", a.total_unrealized_pnl_micro},
-       {"iso_margin", a.isolated_position_margin_micro},
-       {"cross_margin", a.cross_position_margin_micro},
-       {"hwm", a.high_water_mark_micro},
-       {"has_balance", a.has_balance},
-       {"has_upnl", a.has_upnl},
-       {"has_iso", a.has_iso},
-       {"has_xpm", a.has_xpm},
-       {"has_hwm", a.has_hwm},
-       {"at_ns", a.at_ns}};
+inline void to_json(nlohmann::json& j, const AccountSnapshotV1& x) {
+  j = {{"v", x.v}, {"account_id", x.account_id}, {"source", x.source},
+       {"balance", x.balance_micro}, {"upnl", x.total_unrealized_pnl_micro},
+       {"iso_margin", x.isolated_position_margin_micro},
+       {"cross_margin", x.cross_position_margin_micro}, {"hwm", x.high_water_mark_micro},
+       {"has_balance", x.has_balance}, {"has_upnl", x.has_upnl}, {"has_iso", x.has_iso},
+       {"has_xpm", x.has_xpm}, {"has_hwm", x.has_hwm}, {"at_ns", x.at_ns}};
 }
-inline void from_json(const nlohmann::json& j, AccountSnapshotV1& a) {
-  detail::jget(j, "v", a.v, kVersion);
-  detail::jget(j, "account_id", a.account_id);
-  detail::jget(j, "source", a.source);
-  detail::jget(j, "balance", a.balance_micro);
-  detail::jget(j, "upnl", a.total_unrealized_pnl_micro);
-  detail::jget(j, "iso_margin", a.isolated_position_margin_micro);
-  detail::jget(j, "cross_margin", a.cross_position_margin_micro);
-  detail::jget(j, "hwm", a.high_water_mark_micro);
-  detail::jget(j, "has_balance", a.has_balance);
-  detail::jget(j, "has_upnl", a.has_upnl);
-  detail::jget(j, "has_iso", a.has_iso);
-  detail::jget(j, "has_xpm", a.has_xpm);
-  detail::jget(j, "has_hwm", a.has_hwm);
-  detail::jget(j, "at_ns", a.at_ns);
+inline void from_json(const nlohmann::json& j, AccountSnapshotV1& x) {
+  PROPR_GD("v", v, kVersion); PROPR_G("account_id", account_id); PROPR_G("source", source);
+  PROPR_G("balance", balance_micro); PROPR_G("upnl", total_unrealized_pnl_micro);
+  PROPR_G("iso_margin", isolated_position_margin_micro);
+  PROPR_G("cross_margin", cross_position_margin_micro); PROPR_G("hwm", high_water_mark_micro);
+  PROPR_G("has_balance", has_balance); PROPR_G("has_upnl", has_upnl); PROPR_G("has_iso", has_iso);
+  PROPR_G("has_xpm", has_xpm); PROPR_G("has_hwm", has_hwm); PROPR_G("at_ns", at_ns);
 }
 
-inline void to_json(nlohmann::json& j, const IntentV1& i) {
-  j = {{"v", i.v},
-       {"intent_uuid", i.intent_uuid},
-       {"strategy_name", i.strategy_name},
-       {"kind", i.kind},
-       {"asset_base", i.asset_base},
-       {"qty_nano", i.quantity_nano},
-       {"entry_price", i.suggested_entry_price_micro},
-       {"risk_at_stop", i.risk_at_stop_micro},
-       {"emitted_at_ns", i.emitted_at_ns}};
-  if (i.stop_loss_price_micro) j["stop"] = *i.stop_loss_price_micro;
-  if (i.take_profit_price_micro) j["tp"] = *i.take_profit_price_micro;
+inline void to_json(nlohmann::json& j, const IntentV1& x) {
+  j = {{"v", x.v}, {"intent_uuid", x.intent_uuid}, {"strategy_name", x.strategy_name},
+       {"kind", x.kind}, {"asset_base", x.asset_base}, {"qty_nano", x.quantity_nano},
+       {"entry_price", x.suggested_entry_price_micro},
+       {"risk_at_stop", x.risk_at_stop_micro}, {"emitted_at_ns", x.emitted_at_ns}};
+  PROPR_PO("stop", stop_loss_price_micro); PROPR_PO("tp", take_profit_price_micro);
 }
-inline void from_json(const nlohmann::json& j, IntentV1& i) {
-  detail::jget(j, "v", i.v, kVersion);
-  detail::jget(j, "intent_uuid", i.intent_uuid);
-  detail::jget(j, "strategy_name", i.strategy_name);
-  detail::jget(j, "kind", i.kind, IntentKindV1::OpenLong);
-  detail::jget(j, "asset_base", i.asset_base);
-  detail::jget(j, "qty_nano", i.quantity_nano);
-  detail::jget(j, "entry_price", i.suggested_entry_price_micro);
-  detail::jget(j, "risk_at_stop", i.risk_at_stop_micro);
-  detail::jget(j, "emitted_at_ns", i.emitted_at_ns);
-  detail::jopt(j, "stop", i.stop_loss_price_micro);
-  detail::jopt(j, "tp", i.take_profit_price_micro);
+inline void from_json(const nlohmann::json& j, IntentV1& x) {
+  PROPR_GD("v", v, kVersion); PROPR_G("intent_uuid", intent_uuid);
+  PROPR_G("strategy_name", strategy_name); PROPR_GD("kind", kind, IntentKindV1::OpenLong);
+  PROPR_G("asset_base", asset_base); PROPR_G("qty_nano", quantity_nano);
+  PROPR_G("entry_price", suggested_entry_price_micro);
+  PROPR_G("risk_at_stop", risk_at_stop_micro); PROPR_G("emitted_at_ns", emitted_at_ns);
+  PROPR_O("stop", stop_loss_price_micro); PROPR_O("tp", take_profit_price_micro);
 }
 
-inline void to_json(nlohmann::json& j, const OrderCommandV1& c) {
-  j = {{"v", c.v},
-       {"command_uuid", c.command_uuid},
-       {"intent_uuid", c.intent_uuid},
-       {"order_group_id", c.order_group_id},
-       {"entry_intent_id", c.entry_intent_id},
-       {"asset_base", c.asset_base},
-       {"entry_side", c.entry_side},
-       {"position_side", c.position_side},
-       {"qty_nano", c.quantity_nano},
-       {"entry_limit_price", c.entry_limit_price_micro},
-       {"expected_delta", c.expected_position_delta_micro},
-       {"max_slippage_bps", c.max_slippage_bps},
-       {"issued_at_ns", c.issued_at_ns},
-       {"expires_at_ns", c.expires_at_ns},
-       {"hmac_hex", c.hmac_hex}};
-  if (c.stop_intent_id) j["stop_intent_id"] = *c.stop_intent_id;
-  if (c.tp_intent_id) j["tp_intent_id"] = *c.tp_intent_id;
-  if (c.stop_trigger_price_micro) j["stop_trigger"] = *c.stop_trigger_price_micro;
-  if (c.tp_price_micro) j["tp_price"] = *c.tp_price_micro;
+inline void to_json(nlohmann::json& j, const OrderCommandV1& x) {
+  j = {{"v", x.v}, {"command_uuid", x.command_uuid}, {"intent_uuid", x.intent_uuid},
+       {"order_group_id", x.order_group_id}, {"entry_intent_id", x.entry_intent_id},
+       {"asset_base", x.asset_base}, {"entry_side", x.entry_side},
+       {"position_side", x.position_side}, {"qty_nano", x.quantity_nano},
+       {"entry_limit_price", x.entry_limit_price_micro},
+       {"expected_delta", x.expected_position_delta_micro},
+       {"max_slippage_bps", x.max_slippage_bps}, {"issued_at_ns", x.issued_at_ns},
+       {"expires_at_ns", x.expires_at_ns}, {"hmac_hex", x.hmac_hex}};
+  PROPR_PO("stop_intent_id", stop_intent_id); PROPR_PO("tp_intent_id", tp_intent_id);
+  PROPR_PO("stop_trigger", stop_trigger_price_micro); PROPR_PO("tp_price", tp_price_micro);
 }
-inline void from_json(const nlohmann::json& j, OrderCommandV1& c) {
-  detail::jget(j, "v", c.v, kVersion);
-  detail::jget(j, "command_uuid", c.command_uuid);
-  detail::jget(j, "intent_uuid", c.intent_uuid);
-  detail::jget(j, "order_group_id", c.order_group_id);
-  detail::jget(j, "entry_intent_id", c.entry_intent_id);
-  detail::jget(j, "asset_base", c.asset_base);
-  detail::jget(j, "entry_side", c.entry_side);
-  detail::jget(j, "position_side", c.position_side);
-  detail::jget(j, "qty_nano", c.quantity_nano);
-  detail::jget(j, "entry_limit_price", c.entry_limit_price_micro);
-  detail::jget(j, "expected_delta", c.expected_position_delta_micro);
-  detail::jget(j, "max_slippage_bps", c.max_slippage_bps);
-  detail::jget(j, "issued_at_ns", c.issued_at_ns);
-  detail::jget(j, "expires_at_ns", c.expires_at_ns);
-  detail::jget(j, "hmac_hex", c.hmac_hex);
-  detail::jopt(j, "stop_intent_id", c.stop_intent_id);
-  detail::jopt(j, "tp_intent_id", c.tp_intent_id);
-  detail::jopt(j, "stop_trigger", c.stop_trigger_price_micro);
-  detail::jopt(j, "tp_price", c.tp_price_micro);
+inline void from_json(const nlohmann::json& j, OrderCommandV1& x) {
+  PROPR_GD("v", v, kVersion); PROPR_G("command_uuid", command_uuid);
+  PROPR_G("intent_uuid", intent_uuid); PROPR_G("order_group_id", order_group_id);
+  PROPR_G("entry_intent_id", entry_intent_id); PROPR_G("asset_base", asset_base);
+  PROPR_G("entry_side", entry_side); PROPR_G("position_side", position_side);
+  PROPR_G("qty_nano", quantity_nano); PROPR_G("entry_limit_price", entry_limit_price_micro);
+  PROPR_G("expected_delta", expected_position_delta_micro);
+  PROPR_G("max_slippage_bps", max_slippage_bps); PROPR_G("issued_at_ns", issued_at_ns);
+  PROPR_G("expires_at_ns", expires_at_ns); PROPR_G("hmac_hex", hmac_hex);
+  PROPR_O("stop_intent_id", stop_intent_id); PROPR_O("tp_intent_id", tp_intent_id);
+  PROPR_O("stop_trigger", stop_trigger_price_micro); PROPR_O("tp_price", tp_price_micro);
 }
 
-inline void to_json(nlohmann::json& j, const RiskDecisionV1& d) {
-  j = {{"v", d.v},
-       {"intent_uuid", d.intent_uuid},
-       {"outcome", d.outcome},
-       {"reason", d.reason},
-       {"detail", d.detail},
-       {"decided_at_ns", d.decided_at_ns}};
-  if (d.command) j["command"] = *d.command;
+inline void to_json(nlohmann::json& j, const RiskDecisionV1& x) {
+  j = {{"v", x.v}, {"intent_uuid", x.intent_uuid}, {"outcome", x.outcome},
+       {"reason", x.reason}, {"detail", x.detail}, {"decided_at_ns", x.decided_at_ns}};
+  PROPR_PO("command", command);
 }
-inline void from_json(const nlohmann::json& j, RiskDecisionV1& d) {
-  detail::jget(j, "v", d.v, kVersion);
-  detail::jget(j, "intent_uuid", d.intent_uuid);
-  detail::jget(j, "outcome", d.outcome, RiskOutcomeV1::Reject);
-  detail::jget(j, "reason", d.reason, RiskReasonV1::InvalidIntent);
-  detail::jget(j, "detail", d.detail);
-  detail::jget(j, "decided_at_ns", d.decided_at_ns);
-  detail::jopt(j, "command", d.command);
+inline void from_json(const nlohmann::json& j, RiskDecisionV1& x) {
+  PROPR_GD("v", v, kVersion); PROPR_G("intent_uuid", intent_uuid);
+  PROPR_GD("outcome", outcome, RiskOutcomeV1::Reject);
+  PROPR_GD("reason", reason, RiskReasonV1::InvalidIntent);
+  PROPR_G("detail", detail); PROPR_G("decided_at_ns", decided_at_ns);
+  PROPR_O("command", command);
 }
 
-inline void to_json(nlohmann::json& j, const ExecutionReportV1& r) {
-  j = {{"v", r.v},
-       {"command_uuid", r.command_uuid},
-       {"intent_uuid", r.intent_uuid},
-       {"status", r.status},
-       {"detail", r.detail},
-       {"filled_qty_nano", r.filled_quantity_nano},
-       {"avg_fill_price", r.average_fill_price_micro},
-       {"fee", r.fee_micro},
-       {"at_ns", r.at_ns}};
+inline void to_json(nlohmann::json& j, const ExecutionReportV1& x) {
+  j = {{"v", x.v}, {"command_uuid", x.command_uuid}, {"intent_uuid", x.intent_uuid},
+       {"status", x.status}, {"detail", x.detail}, {"filled_qty_nano", x.filled_quantity_nano},
+       {"avg_fill_price", x.average_fill_price_micro}, {"fee", x.fee_micro}, {"at_ns", x.at_ns}};
 }
-inline void from_json(const nlohmann::json& j, ExecutionReportV1& r) {
-  detail::jget(j, "v", r.v, kVersion);
-  detail::jget(j, "command_uuid", r.command_uuid);
-  detail::jget(j, "intent_uuid", r.intent_uuid);
-  detail::jget(j, "status", r.status, ExecutionStatusV1::NetworkError);
-  detail::jget(j, "detail", r.detail);
-  detail::jget(j, "filled_qty_nano", r.filled_quantity_nano);
-  detail::jget(j, "avg_fill_price", r.average_fill_price_micro);
-  detail::jget(j, "fee", r.fee_micro);
-  detail::jget(j, "at_ns", r.at_ns);
+inline void from_json(const nlohmann::json& j, ExecutionReportV1& x) {
+  PROPR_GD("v", v, kVersion); PROPR_G("command_uuid", command_uuid);
+  PROPR_G("intent_uuid", intent_uuid); PROPR_GD("status", status, ExecutionStatusV1::NetworkError);
+  PROPR_G("detail", detail); PROPR_G("filled_qty_nano", filled_quantity_nano);
+  PROPR_G("avg_fill_price", average_fill_price_micro); PROPR_G("fee", fee_micro);
+  PROPR_G("at_ns", at_ns);
 }
 
-inline void to_json(nlohmann::json& j, const FillV1& f) {
-  j = {{"v", f.v},
-       {"trade_id", f.trade_id},
-       {"order_id", f.order_id},
-       {"position_id", f.position_id},
-       {"asset_base", f.asset_base},
-       {"side", f.side},
-       {"qty_nano", f.quantity_nano},
-       {"price", f.price_micro},
-       {"mark_at_order", f.mark_price_at_order_micro},
-       {"fee", f.fee_micro},
-       {"slippage", f.slippage_micro},
-       {"at_ns", f.at_ns}};
+inline void to_json(nlohmann::json& j, const FillV1& x) {
+  j = {{"v", x.v}, {"trade_id", x.trade_id}, {"order_id", x.order_id},
+       {"position_id", x.position_id}, {"asset_base", x.asset_base}, {"side", x.side},
+       {"qty_nano", x.quantity_nano}, {"price", x.price_micro},
+       {"mark_at_order", x.mark_price_at_order_micro}, {"fee", x.fee_micro},
+       {"slippage", x.slippage_micro}, {"at_ns", x.at_ns}};
 }
-inline void from_json(const nlohmann::json& j, FillV1& f) {
-  detail::jget(j, "v", f.v, kVersion);
-  detail::jget(j, "trade_id", f.trade_id);
-  detail::jget(j, "order_id", f.order_id);
-  detail::jget(j, "position_id", f.position_id);
-  detail::jget(j, "asset_base", f.asset_base);
-  detail::jget(j, "side", f.side);
-  detail::jget(j, "qty_nano", f.quantity_nano);
-  detail::jget(j, "price", f.price_micro);
-  detail::jget(j, "mark_at_order", f.mark_price_at_order_micro);
-  detail::jget(j, "fee", f.fee_micro);
-  detail::jget(j, "slippage", f.slippage_micro);
-  detail::jget(j, "at_ns", f.at_ns);
+inline void from_json(const nlohmann::json& j, FillV1& x) {
+  PROPR_GD("v", v, kVersion); PROPR_G("trade_id", trade_id); PROPR_G("order_id", order_id);
+  PROPR_G("position_id", position_id); PROPR_G("asset_base", asset_base); PROPR_G("side", side);
+  PROPR_G("qty_nano", quantity_nano); PROPR_G("price", price_micro);
+  PROPR_G("mark_at_order", mark_price_at_order_micro); PROPR_G("fee", fee_micro);
+  PROPR_G("slippage", slippage_micro); PROPR_G("at_ns", at_ns);
 }
 
-inline void to_json(nlohmann::json& j, const PositionUpdateV1& p) {
-  j = {{"v", p.v},
-       {"position_id", p.position_id},
-       {"asset_base", p.asset_base},
-       {"position_side", p.position_side},
-       {"qty_nano", p.quantity_nano},
-       {"entry_price", p.entry_price_micro},
-       {"mark_price", p.mark_price_micro},
-       {"upnl", p.unrealized_pnl_micro},
-       {"rpnl", p.realized_pnl_micro},
-       {"margin_used", p.margin_used_micro},
-       {"status", p.status},
-       {"at_ns", p.at_ns}};
+inline void to_json(nlohmann::json& j, const PositionUpdateV1& x) {
+  j = {{"v", x.v}, {"position_id", x.position_id}, {"asset_base", x.asset_base},
+       {"position_side", x.position_side}, {"qty_nano", x.quantity_nano},
+       {"entry_price", x.entry_price_micro}, {"mark_price", x.mark_price_micro},
+       {"upnl", x.unrealized_pnl_micro}, {"rpnl", x.realized_pnl_micro},
+       {"margin_used", x.margin_used_micro}, {"status", x.status}, {"at_ns", x.at_ns}};
 }
-inline void from_json(const nlohmann::json& j, PositionUpdateV1& p) {
-  detail::jget(j, "v", p.v, kVersion);
-  detail::jget(j, "position_id", p.position_id);
-  detail::jget(j, "asset_base", p.asset_base);
-  detail::jget(j, "position_side", p.position_side);
-  detail::jget(j, "qty_nano", p.quantity_nano);
-  detail::jget(j, "entry_price", p.entry_price_micro);
-  detail::jget(j, "mark_price", p.mark_price_micro);
-  detail::jget(j, "upnl", p.unrealized_pnl_micro);
-  detail::jget(j, "rpnl", p.realized_pnl_micro);
-  detail::jget(j, "margin_used", p.margin_used_micro);
-  detail::jget(j, "status", p.status, PositionStatusV1::Updated);
-  detail::jget(j, "at_ns", p.at_ns);
+inline void from_json(const nlohmann::json& j, PositionUpdateV1& x) {
+  PROPR_GD("v", v, kVersion); PROPR_G("position_id", position_id);
+  PROPR_G("asset_base", asset_base); PROPR_G("position_side", position_side);
+  PROPR_G("qty_nano", quantity_nano); PROPR_G("entry_price", entry_price_micro);
+  PROPR_G("mark_price", mark_price_micro); PROPR_G("upnl", unrealized_pnl_micro);
+  PROPR_G("rpnl", realized_pnl_micro); PROPR_G("margin_used", margin_used_micro);
+  PROPR_GD("status", status, PositionStatusV1::Updated); PROPR_G("at_ns", at_ns);
 }
 
-inline void to_json(nlohmann::json& j, const KillSwitchTripV1& k) {
-  j = {{"v", k.v},
-       {"reason", k.reason},
-       {"detail", k.detail},
-       {"equity", k.equity_at_trip_micro},
-       {"headroom", k.headroom_at_trip_micro},
-       {"at_ns", k.at_ns}};
+inline void to_json(nlohmann::json& j, const KillSwitchTripV1& x) {
+  j = {{"v", x.v}, {"reason", x.reason}, {"detail", x.detail},
+       {"equity", x.equity_at_trip_micro}, {"headroom", x.headroom_at_trip_micro},
+       {"at_ns", x.at_ns}};
 }
-inline void from_json(const nlohmann::json& j, KillSwitchTripV1& k) {
-  detail::jget(j, "v", k.v, kVersion);
-  detail::jget(j, "reason", k.reason, KillSwitchReasonV1::ManualHalt);
-  detail::jget(j, "detail", k.detail);
-  detail::jget(j, "equity", k.equity_at_trip_micro);
-  detail::jget(j, "headroom", k.headroom_at_trip_micro);
-  detail::jget(j, "at_ns", k.at_ns);
+inline void from_json(const nlohmann::json& j, KillSwitchTripV1& x) {
+  PROPR_GD("v", v, kVersion); PROPR_GD("reason", reason, KillSwitchReasonV1::ManualHalt);
+  PROPR_G("detail", detail); PROPR_G("equity", equity_at_trip_micro);
+  PROPR_G("headroom", headroom_at_trip_micro); PROPR_G("at_ns", at_ns);
 }
 
-inline void to_json(nlohmann::json& j, const ReconcileDivergenceV1& r) {
-  j = {{"v", r.v}, {"field", r.field}, {"detail", r.detail}, {"at_ns", r.at_ns}};
+inline void to_json(nlohmann::json& j, const ReconcileDivergenceV1& x) {
+  j = {{"v", x.v}, {"field", x.field}, {"detail", x.detail}, {"at_ns", x.at_ns}};
 }
-inline void from_json(const nlohmann::json& j, ReconcileDivergenceV1& r) {
-  detail::jget(j, "v", r.v, kVersion);
-  detail::jget(j, "field", r.field, ReconcileFieldV1::Balance);
-  detail::jget(j, "detail", r.detail);
-  detail::jget(j, "at_ns", r.at_ns);
+inline void from_json(const nlohmann::json& j, ReconcileDivergenceV1& x) {
+  PROPR_GD("v", v, kVersion); PROPR_GD("field", field, ReconcileFieldV1::Balance);
+  PROPR_G("detail", detail); PROPR_G("at_ns", at_ns);
 }
 
-inline void to_json(nlohmann::json& j, const DailyResetV1& d) {
-  j = {{"v", d.v}, {"equity_snapshot", d.equity_snapshot_micro}, {"boundary_ns", d.boundary_ns}};
+inline void to_json(nlohmann::json& j, const DailyResetV1& x) {
+  j = {{"v", x.v}, {"equity_snapshot", x.equity_snapshot_micro}, {"boundary_ns", x.boundary_ns}};
 }
-inline void from_json(const nlohmann::json& j, DailyResetV1& d) {
-  detail::jget(j, "v", d.v, kVersion);
-  detail::jget(j, "equity_snapshot", d.equity_snapshot_micro);
-  detail::jget(j, "boundary_ns", d.boundary_ns);
+inline void from_json(const nlohmann::json& j, DailyResetV1& x) {
+  PROPR_GD("v", v, kVersion); PROPR_G("equity_snapshot", equity_snapshot_micro);
+  PROPR_G("boundary_ns", boundary_ns);
 }
 
-inline void to_json(nlohmann::json& j, const WsStatusV1& w) {
-  j = {{"v", w.v}, {"ws_name", w.ws_name}, {"connected", w.connected}, {"at_ns", w.at_ns}};
+inline void to_json(nlohmann::json& j, const WsStatusV1& x) {
+  j = {{"v", x.v}, {"ws_name", x.ws_name}, {"connected", x.connected}, {"at_ns", x.at_ns}};
 }
-inline void from_json(const nlohmann::json& j, WsStatusV1& w) {
-  detail::jget(j, "v", w.v, kVersion);
-  detail::jget(j, "ws_name", w.ws_name);
-  detail::jget(j, "connected", w.connected);
-  detail::jget(j, "at_ns", w.at_ns);
+inline void from_json(const nlohmann::json& j, WsStatusV1& x) {
+  PROPR_GD("v", v, kVersion); PROPR_G("ws_name", ws_name);
+  PROPR_G("connected", connected); PROPR_G("at_ns", at_ns);
 }
+
+#undef PROPR_G
+#undef PROPR_GD
+#undef PROPR_O
+#undef PROPR_PO
 
 }  // namespace propr::schemas::v1
 

@@ -17,9 +17,9 @@ namespace propr::exec {
 //   (b) the command has not expired,
 //   (c) the state machine still allows trading.
 //
-// All three rejections are journaled. Network errors do not consume the command -
-// the journal entry stays "issued" so the next startup can retry with the same
-// orderGroupId / intentId values (Propr deduplicates server-side).
+// All three rejections are journaled. Transport errors do not consume the command -
+// the journal entry stays "issued" so the next startup can retry idempotently with
+// the same order_group_id / intent_id values.
 class OrderManager {
  public:
   OrderManager(OrderExecutor& executor,
