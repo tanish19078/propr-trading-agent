@@ -34,6 +34,9 @@ jobs:
           key: vcpkg-${{ runner.os }}-${{ hashFiles('vcpkg.json') }}
           restore-keys: vcpkg-${{ runner.os }}-
 
+      - name: Install system TLS/HTTP libraries for optional Hyperliquid adapter
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev libssl-dev
+
       - name: Configure
         run: cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DPROPR_WERROR=ON -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
 
@@ -50,6 +53,7 @@ jobs:
           ./build/tests/test_kill_switch_drill
           ./build/tests/test_simulator_drill
           ./build/tests/test_strategy_sim
+          ./build/tests/test_hyperliquid
 
       - name: Simulator & benchmark smoke (--sim / --bench)
         run: |

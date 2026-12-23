@@ -27,6 +27,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       automake \
       libtool \
       libsqlite3-dev \
+      libcurl4-openssl-dev \
+      libssl-dev \
       jq \
       vim-tiny \
  && rm -rf /var/lib/apt/lists/*

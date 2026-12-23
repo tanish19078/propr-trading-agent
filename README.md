@@ -9,7 +9,7 @@ Strategies emit `IntentV1` values only — never orders. Every order crosses a s
 ```
 MarketTicks -> Strategy -> RiskEngine -> HMAC-SHA256 OrderCommandV1 -> OrderManager -> OrderExecutor
                                                                                          ├── ExchangeSimulator (offline sim/backtest)
-                                                                                         └── [Future Venue API Adapter]
+                                                                                         └── HyperliquidExecutor (optional live perps adapter)
 ```
 
 - **Fixed-point arithmetic (`int64_t` / `__int128`)**: micro-USDC (`1e-6`) money/prices and nano-base (`1e-9`) quantities with fast 64-bit magic-multiply `notional()` and `__int128` overflow fallback — zero float drift on PnL, sizing, or equity.
@@ -36,7 +36,7 @@ Measured with `./build/app/propr_agent --bench` (Release `-O3 -march=native` + L
 
 ## Build & Test
 
-Requires CMake >= 3.22 and a C++20 compiler (zero network/HTTP/TLS libraries required).
+Requires CMake >= 3.22 and a C++20 compiler (`propr_core` requires zero network/HTTP/TLS libraries). When `libcurl` and `OpenSSL` are present, the optional `propr_hyperliquid` adapter target is automatically built and linked into `propr_agent` (disable with `-DPROPR_ENABLE_HYPERLIQUID=OFF`).
 
 ```bash
 cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DPROPR_WERROR=ON
@@ -66,8 +66,27 @@ ctest --test-dir build --output-on-failure
 ./build/tests/test_strategy_sim
 ```
 
-## Plugging In a Live Venue API Adapter
+## Hyperliquid Perps Live Adapter (Testnet-First)
+
+`propr_hyperliquid` implements `exec::OrderExecutor` over Hyperliquid's L1 Exchange API with pure C++20 Ethereum Keccak-256, deterministic MessagePack serialization, RFC 6979 + EIP-2 low-S secp256k1 EIP-712 Phantom Agent signing, persistent HTTP/2 `CurlHttpTransport`, atomic `normalTpsl` bracket orders (entry + SL + TP), and a hard mainnet guard.
+
+```bash
+# 1. Read-only Hyperliquid Testnet connectivity & asset precision check (no key required)
+./build/app/propr_agent --hl-info-check
+
+# 2. Testnet dry-run: live market data + account reconcile + full EIP-712 signing, zero POST /exchange
+export HYPERLIQUID_PRIVATE_KEY="0x..."
+./build/app/propr_agent --live-hl --dry-run --asset BTC --strategy adaptive
+
+# 3. Live Hyperliquid Testnet session (default network: https://api.hyperliquid-testnet.xyz)
+./build/app/propr_agent --live-hl --asset BTC --strategy adaptive --poll-ms 2000
+
+# 4. Mainnet is blocked by default unless explicitly opted in with BOTH flags (or PROPR_ALLOW_MAINNET=1)
+./build/app/propr_agent --live-hl --mainnet --i-understand-mainnet --asset BTC
+```
+
+## Plugging In Another Live Venue Adapter
 
 1. Implement the 3-method `propr::exec::OrderExecutor` interface (`place`, `cancel_all`, `close`) in [include/propr/exec/order_executor.h](include/propr/exec/order_executor.h).
-2. Publish venue ticks, fills, position updates, and account snapshots into `propr::core::EventBus` (supports event-driven `wait_and_drain`).
+2. Keep venue transport/crypto code in a separate library layered on top of `propr_core` (following `propr_hyperliquid` in `include/propr/venue/` and `src/venue/`).
 3. Parse and format wire decimals strictly with `core::parse_*` / `core::format_*` in [include/propr/core/decimal.h](include/propr/core/decimal.h).

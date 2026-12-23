@@ -54,7 +54,8 @@ MarketTicks / Feed  -->  EventBus (lock-free MPSC + event-driven wait_and_drain)
                         OrderExecutor (venue boundary)
                           ├── sim::ExchangeSimulator (longs, shorts, brackets,
                           │   monotonic breakeven & trailing stops, faults)
-                          └── [Future Live Venue Adapter]
+                          └── venue::HyperliquidExecutor (optional propr_hyperliquid lib:
+                              Keccak-256 + MsgPack + RFC 6979 EIP-712 + HTTP/2 + normalTpsl)
 ```
 
 ### State machine (`app::StateMachine`)
@@ -79,6 +80,11 @@ any -> HALTED
 - Floating-loss and daily-loss kill switches trip at 70% of headroom consumed.
 - Token bucket reserves dedicated capacity for emergency flattens (`normal` vs `reserved`).
 
+### Venue isolation & mainnet safety
+- `propr_core` must never link libcurl, OpenSSL, or any network library. Live exchange adapters live in separate optional CMake targets (`propr_hyperliquid` under `include/propr/venue/` and `src/venue/`).
+- `HyperliquidExecutor` defaults to Testnet (`api.hyperliquid-testnet.xyz`, EIP-712 `source="b"`) and refuses Mainnet unless BOTH `mainnet=true` AND `allow_mainnet=true` (`--mainnet --i-understand-mainnet` or `PROPR_ALLOW_MAINNET=1`).
+- Never log or commit `HYPERLIQUID_PRIVATE_KEY`; `HyperliquidSigner` zeroes key memory on destruction via `OPENSSL_cleanse`.
+
 ## Build, Test, and Benchmark
 
 ```bash
@@ -89,6 +95,8 @@ ctest --test-dir build --output-on-failure
 ./build/tests/test_kill_switch_drill
 ./build/tests/test_simulator_drill
 ./build/tests/test_strategy_sim
+./build/tests/test_hyperliquid
 ./build/app/propr_agent --bench
 ./build/app/propr_agent --sim --ticks 3000 --seed 7 --strategy adaptive
+./build/app/propr_agent --hl-info-check
 ```
