@@ -31,6 +31,13 @@ add_propr_test(test_invariants        unit/test_invariants.cpp)
 add_propr_test(test_kill_switch_drill integration/test_kill_switch_drill.cpp)
 add_propr_test(test_simulator_drill   integration/test_simulator_drill.cpp)
 
+if(TARGET propr_hyperliquid)
+  add_executable(test_hyperliquid unit/test_hyperliquid.cpp ${TEST_FAKES_HEADERS})
+  target_link_libraries(test_hyperliquid PRIVATE propr_hyperliquid GTest::gtest GTest::gtest_main)
+  target_include_directories(test_hyperliquid PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  gtest_discover_tests(test_hyperliquid)
+endif()
+
 add_executable(test_strategy_sim integration/test_strategy_sim.cpp
   integration/sim_harness.h ${TEST_FAKES_HEADERS})
 target_link_libraries(test_strategy_sim PRIVATE propr_core GTest::gtest GTest::gtest_main)
