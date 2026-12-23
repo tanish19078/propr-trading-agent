@@ -15,24 +15,6 @@ option(PROPR_NATIVE_ARCH "Enable -march=native in Release builds" ON)
 option(PROPR_LTO "Enable link-time optimization in Release builds" ON)
 option(PROPR_ENABLE_HYPERLIQUID "Build optional Hyperliquid Perps live OrderExecutor" ON)
 
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  add_compile_options(
-    -Wall -Wextra
-    -Wno-unused-parameter
-    -Wno-missing-field-initializers
-  )
-  if(PROPR_WERROR)
-    add_compile_options(-Werror)
-  endif()
-  if(CMAKE_BUILD_TYPE STREQUAL "Release" AND PROPR_NATIVE_ARCH)
-    add_compile_options(-O3 -march=native -fno-math-errno)
-  endif()
-  if(CMAKE_BUILD_TYPE STREQUAL "Debug")
-    add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
-    add_link_options(-fsanitize=address,undefined)
-  endif()
-endif()
-
 # --- Dependencies (zero network libraries required for the core system) ------
 
 include(FetchContent)
@@ -42,7 +24,7 @@ find_package(nlohmann_json CONFIG REQUIRED)
 find_package(yaml-cpp CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
 find_package(fmt CONFIG REQUIRED)
-find_package(GTest CONFIG REQUIRED)
+find_package(GTest REQUIRED)
 
 find_package(SQLiteCpp CONFIG QUIET)
 if(NOT SQLiteCpp_FOUND)
@@ -68,6 +50,25 @@ if(NOT TARGET unofficial::concurrentqueue::concurrentqueue)
     ${concurrentqueue_SOURCE_DIR})
   add_library(unofficial::concurrentqueue::concurrentqueue ALIAS
     _propr_concurrentqueue)
+endif()
+
+# Apply strict warnings and optimization flags to all project targets (after FetchContent deps).
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  add_compile_options(
+    -Wall -Wextra
+    -Wno-unused-parameter
+    -Wno-missing-field-initializers
+  )
+  if(PROPR_WERROR)
+    add_compile_options(-Werror)
+  endif()
+  if(CMAKE_BUILD_TYPE STREQUAL "Release" AND PROPR_NATIVE_ARCH)
+    add_compile_options(-O3 -march=native -fno-math-errno)
+  endif()
+  if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+    add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=address,undefined)
+  endif()
 endif()
 
 add_library(propr_iface INTERFACE)

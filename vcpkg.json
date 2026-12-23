@@ -6,7 +6,6 @@
     "yaml-cpp",
     "spdlog",
     "fmt",
-    "sqlitecpp",
     "gtest",
     "concurrentqueue"
   ],
