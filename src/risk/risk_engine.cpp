@@ -155,7 +155,8 @@ RiskDecisionV1 RiskEngine::evaluate(const IntentV1& intent) {
     d.reason = RiskReasonV1::SizeClampedToZero;
     return d;
   }
-  const core::Qty max_qty = sizing_.max_qty(risk_budget, entry_px, stop_px);
+  const core::Qty max_qty =
+      sizing_.max_qty(risk_budget, entry_px, stop_px, cfg_.round_trip_cost_bps);
   if (max_qty <= 0) {
     d.reason = RiskReasonV1::SizeClampedToZero;
     return d;

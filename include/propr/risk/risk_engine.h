@@ -22,6 +22,7 @@ class RiskEngine {
     int max_slippage_bps{20};
     int command_ttl_ms{5000};
     bool allow_position_stacking{false};
+    int round_trip_cost_bps{0};  // estimated round-trip fee + slippage bps for sizing
   };
 
   RiskEngine(const account::Account& account,

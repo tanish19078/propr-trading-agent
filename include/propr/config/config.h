@@ -27,6 +27,9 @@ struct LimitsConfig {
   int max_leverage_other_crypto{2};
   int ws_blind_mode_after_ms{10000};
   int slippage_buffer_bps{20};
+  int round_trip_cost_bps{26};
+  int breakeven_trigger_r_bps{0};
+  int trail_distance_r_bps{0};
 };
 
 struct PathsConfig {

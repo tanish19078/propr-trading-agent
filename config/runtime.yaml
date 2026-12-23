@@ -30,6 +30,13 @@ limits:
   # Slippage buffer for marketable-limit entries (bps).
   slippage_buffer_bps: 20
 
+  # Estimated round-trip execution cost (fees + slippage) included in SizingPolicy.
+  round_trip_cost_bps: 26
+
+  # Position risk management: promote stop to breakeven at trigger R, trail thereafter (0 = off).
+  breakeven_trigger_r_bps: 10000     # 1.0R favorable move -> lock fee-covered breakeven
+  trail_distance_r_bps: 10000        # 1.0R trailing distance behind peak excursion
+
 paths:
   log_path: "logs/agent.jsonl"
   journal_path: "logs/journal.db"

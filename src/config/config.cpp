@@ -53,6 +53,12 @@ RuntimeConfig load(const std::string& path) {
         get_or<int>(lim, "ws_blind_mode_after_ms", cfg.limits.ws_blind_mode_after_ms);
     cfg.limits.slippage_buffer_bps =
         get_or<int>(lim, "slippage_buffer_bps", cfg.limits.slippage_buffer_bps);
+    cfg.limits.round_trip_cost_bps =
+        get_or<int>(lim, "round_trip_cost_bps", cfg.limits.round_trip_cost_bps);
+    cfg.limits.breakeven_trigger_r_bps =
+        get_or<int>(lim, "breakeven_trigger_r_bps", cfg.limits.breakeven_trigger_r_bps);
+    cfg.limits.trail_distance_r_bps =
+        get_or<int>(lim, "trail_distance_r_bps", cfg.limits.trail_distance_r_bps);
   }
 
   if (auto p = root["paths"]) {
