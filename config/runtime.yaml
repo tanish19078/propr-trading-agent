@@ -35,16 +35,16 @@ paths:
   journal_path: "logs/journal.db"
 
 strategies:
-  - name: "range_mr"
-    params_path: "strategies/range_mr/params.yaml"
-    risk_budget_bps: 10000
-    enabled: true
   - name: "momentum"
     params_path: "strategies/momentum/params.yaml"
     risk_budget_bps: 10000
-    enabled: false
+    enabled: true
   - name: "donchian_breakout"
     params_path: "strategies/donchian/params.yaml"
+    risk_budget_bps: 10000
+    enabled: false
+  - name: "range_mr"
+    params_path: "strategies/range_mr/params.yaml"
     risk_budget_bps: 10000
     enabled: false
   - name: "ma_cross"

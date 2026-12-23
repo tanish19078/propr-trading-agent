@@ -1,18 +1,19 @@
-# momentum - trend follower. Rides breakouts confirmed by a fast/slow MA cross.
-# Mirror image of range_mr: it WANTS volatility and trend, and stands aside in
-# dead-flat tape. Fixed reward:risk, one position at a time, no averaging.
+# momentum - trend follower combining MA alignment, breakout confirm,
+# Kaufman Efficiency Ratio regime gate, wide ATR stop, and 3R fee-clearing TP.
 
 asset_base: BTC
 
-fast_ma: 50            # ticks; fast moving average
-slow_ma: 200           # ticks; slow moving average (must be > fast_ma)
-breakout_window: 100   # require price to break the high/low of this many ticks
+fast_ma: 50
+slow_ma: 200
+breakout_window: 200
 
-atr_window: 100        # ticks used for the ATR (mean abs tick move) stop sizing
-atr_stop_x: 200        # stop distance in ATRs, basis points (200 = 2.0 ATR)
-tp_to_stop_x: 150      # take-profit as a multiple of stop distance (150 = 1.5R)
+atr_window: 100
+atr_stop_x: 1500       # 15x tick ATR gives trends room past noise
+tp_to_stop_x: 300      # 3.0R reward:risk
 
-min_vol_bps: 8         # skip entries when realised vol (ATR/price) is below this
+min_vol_bps: 6
+min_tp_bps: 120        # refuse targets that cannot easily beat round-trip costs
+min_efficiency_bps: 1600  # require directional tape (ER >= 0.16)
 
-quantity_nano: 100000  # 0.0001 BTC nominal; risk engine shrinks as needed
-cooldown_ticks: 30     # minimum ticks between entries
+quantity_nano: 100000
+cooldown_ticks: 30

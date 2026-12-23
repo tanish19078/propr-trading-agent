@@ -1,4 +1,4 @@
-// ma_cross - fast/slow SMA crossover baseline strategy.
+// ma_cross - O(1) prefix-sum fast/slow SMA crossover baseline strategy.
 
 #include <yaml-cpp/yaml.h>
 
@@ -26,6 +26,7 @@ struct Params {
   int slow_ma{200};
   int stop_bps{50};
   int tp_to_stop_x{150};
+  int min_efficiency_bps{0};
   Qty quantity_nano{1'000'000};
   int cooldown_ticks{30};
 };
@@ -42,6 +43,9 @@ class MaCross final : public Strategy {
       params_.slow_ma = y["slow_ma"].as<int>(params_.slow_ma);
       params_.stop_bps = y["stop_bps"].as<int>(params_.stop_bps);
       params_.tp_to_stop_x = y["tp_to_stop_x"].as<int>(params_.tp_to_stop_x);
+      if (y["min_efficiency_bps"]) {
+        params_.min_efficiency_bps = y["min_efficiency_bps"].as<int>();
+      }
       params_.quantity_nano =
           static_cast<Qty>(y["quantity_nano"].as<long long>(params_.quantity_nano));
       params_.cooldown_ticks = y["cooldown_ticks"].as<int>(params_.cooldown_ticks);
@@ -59,21 +63,23 @@ class MaCross final : public Strategy {
     const auto slow_n = static_cast<std::size_t>(params_.slow_ma);
     if (q.size() < slow_n) return std::nullopt;
 
+    // O(1) exact cross-multiply of cumulative prefix sums.
     const auto fast_n = static_cast<std::size_t>(params_.fast_ma);
-    std::int64_t fast_sum = 0;
-    for (Price v : q.span_last(fast_n)) fast_sum += v;
-    std::int64_t slow_sum = 0;
-    for (Price v : q.span_last(slow_n)) slow_sum += v;
-
-    // Compare fast_sum / fast_n vs slow_sum / slow_n with exact 128-bit cross-multiply.
-    const __int128 lhs = static_cast<__int128>(fast_sum) * static_cast<__int128>(slow_n);
-    const __int128 rhs = static_cast<__int128>(slow_sum) * static_cast<__int128>(fast_n);
+    const __int128 lhs =
+        static_cast<__int128>(q.sum_last(fast_n)) * static_cast<__int128>(slow_n);
+    const __int128 rhs =
+        static_cast<__int128>(q.sum_last(slow_n)) * static_cast<__int128>(fast_n);
     const int sign = lhs > rhs ? 1 : (lhs < rhs ? -1 : 0);
 
     const int prev = prev_sign_;
     prev_sign_ = sign;
     if (prev == 0 || sign == 0 || sign == prev) return std::nullopt;
     if (ticks_since_last_entry_ < params_.cooldown_ticks) return std::nullopt;
+
+    if (params_.min_efficiency_bps > 0 && q.size() > slow_n) {
+      const double er_bps = q.efficiency_ratio(slow_n) * 10000.0;
+      if (er_bps < params_.min_efficiency_bps) return std::nullopt;
+    }
 
     ticks_since_last_entry_ = 0;
     return make_intent_(snap.at_ns, sign > 0, static_cast<double>(it->second.mark));
