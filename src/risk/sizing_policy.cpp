@@ -32,17 +32,28 @@ core::Money SizingPolicy::max_risk(core::Money equity,
 
 core::Qty SizingPolicy::max_qty(core::Money risk_budget,
                                 core::Price entry,
-                                core::Price stop) const {
+                                core::Price stop,
+                                int round_trip_cost_bps) const {
   if (risk_budget <= 0) return 0;
-  if (entry == stop) return 0;
+  if (entry <= 0 || entry == stop) return 0;
 
   const core::Price gap = entry > stop ? (entry - stop) : (stop - entry);
   if (gap <= 0) return 0;
 
-  // qty (nano-base) = risk_budget (micro-USDC) / (gap (micro-USDC/base) / nano-per-unit)
-  //                 = risk_budget * nano-per-unit / gap
-  __int128 num = static_cast<__int128>(risk_budget) * core::kNanoPerUnit;
-  __int128 q = num / static_cast<__int128>(gap);
+  // Include round-trip fee + slippage per unit so tight-stop trades cannot
+  // over-leverage and blow past risk_budget on execution drag.
+  const core::Price cost_per_unit =
+      round_trip_cost_bps > 0
+          ? static_cast<core::Price>(
+                (static_cast<__int128>(entry) * round_trip_cost_bps) / kBpsScale)
+          : 0;
+  const __int128 effective_gap =
+      static_cast<__int128>(gap) + static_cast<__int128>(cost_per_unit);
+  if (effective_gap <= 0) return 0;
+
+  // qty (nano-base) = risk_budget * kNanoPerUnit / effective_gap
+  const __int128 num = static_cast<__int128>(risk_budget) * core::kNanoPerUnit;
+  __int128 q = num / effective_gap;
   if (q < 0) q = 0;
   return static_cast<core::Qty>(q);
 }

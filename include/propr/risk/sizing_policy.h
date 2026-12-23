@@ -26,11 +26,13 @@ class SizingPolicy {
                        core::Money daily_headroom,
                        core::Money overall_headroom) const;
 
-  // Given the per-trade risk budget and a (entry, stop) pair, compute a max qty
-  // (in nano-base units) the engine will accept.
+  // Given the per-trade risk budget, (entry, stop) pair, and optional estimated
+  // round-trip execution cost in bps (fees + slippage), compute the max qty
+  // (in nano-base units) so stop-out loss + round-trip cost <= risk_budget.
   core::Qty max_qty(core::Money risk_budget,
                     core::Price entry,
-                    core::Price stop) const;
+                    core::Price stop,
+                    int round_trip_cost_bps = 0) const;
 
  private:
   Caps caps_;
