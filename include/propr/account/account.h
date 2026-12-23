@@ -29,7 +29,13 @@ class Account {
     std::size_t open_positions{0};
   };
 
-  Account() = default;
+  struct FastMetrics {
+    core::Money equity{0};
+    core::Money high_water_mark{0};
+    std::size_t open_positions{0};
+  };
+
+  explicit Account(bool thread_safe = true) noexcept : thread_safe_(thread_safe) {}
 
   void set_id(core::AccountId id) { id_ = std::move(id); }
   const core::AccountId& id() const { return id_; }
@@ -55,8 +61,11 @@ class Account {
   void erase_position(const core::PositionId& id);
   void clear_positions();
 
-  // Consistent single-lock snapshot of all risk-relevant metrics.
+  // Consistent snapshot of all risk-relevant metrics.
   Snapshot snapshot() const;
+
+  // Lightweight O(1) read of equity, HWM, and open-position count (no map scan).
+  FastMetrics fast_metrics() const noexcept;
 
   // equity = balance + total_unrealized_pnl + isolated_position_margin
   core::Money equity() const;
@@ -72,6 +81,19 @@ class Account {
   bool has_margin_for(core::Money required_margin) const;
 
  private:
+  struct Guard {
+    std::mutex* m;
+    explicit Guard(std::mutex& mu, bool enabled) noexcept : m(enabled ? &mu : nullptr) {
+      if (m) m->lock();
+    }
+    ~Guard() noexcept {
+      if (m) m->unlock();
+    }
+    Guard(const Guard&) = delete;
+    Guard& operator=(const Guard&) = delete;
+  };
+
+  bool thread_safe_{true};
   mutable std::mutex mu_;
   core::AccountId id_;
   core::Money balance_{0};

@@ -47,12 +47,14 @@ bool KillSwitch::try_arm_(KillSwitchReasonV1 r, std::string detail) {
   return true;
 }
 
-std::optional<KillSwitchTripV1> KillSwitch::check_floating(
-    const account::Account& acct, const account::ChallengeRules& rules) {
-  if (armed() || rules.max_overall_dd_abs <= 0) return std::nullopt;
-  const auto snap = acct.snapshot();
-  if (snap.high_water_mark <= 0) return std::nullopt;
-  const core::Money consumed = snap.high_water_mark - snap.equity;
+std::optional<KillSwitchTripV1> KillSwitch::check_floating_values(
+    core::Money equity,
+    core::Money high_water_mark,
+    const account::ChallengeRules& rules) {
+  if (armed() || rules.max_overall_dd_abs <= 0 || high_water_mark <= 0) {
+    return std::nullopt;
+  }
+  const core::Money consumed = high_water_mark - equity;
   if (consumed <= 0) return std::nullopt;
   if (consumed_bps(consumed, rules.max_overall_dd_abs) < tun_.floating_loss_trip_bps) {
     return std::nullopt;
@@ -65,19 +67,25 @@ std::optional<KillSwitchTripV1> KillSwitch::check_floating(
   KillSwitchTripV1 t;
   t.reason = KillSwitchReasonV1::FloatingLossExceeded;
   t.detail = std::move(detail);
-  t.equity_at_trip_micro = snap.equity;
+  t.equity_at_trip_micro = equity;
   t.headroom_at_trip_micro = std::max<core::Money>(rules.max_overall_dd_abs - consumed, 0);
   t.at_ns = clock_.now_ns();
   return t;
 }
 
-std::optional<KillSwitchTripV1> KillSwitch::check_daily(
-    const account::Account& acct,
+std::optional<KillSwitchTripV1> KillSwitch::check_floating(
+    const account::Account& acct, const account::ChallengeRules& rules) {
+  if (armed() || rules.max_overall_dd_abs <= 0) return std::nullopt;
+  const auto m = acct.fast_metrics();
+  return check_floating_values(m.equity, m.high_water_mark, rules);
+}
+
+std::optional<KillSwitchTripV1> KillSwitch::check_daily_values(
+    core::Money equity,
     const account::ChallengeRules& rules,
     core::Money daily_snapshot) {
   if (armed() || rules.max_daily_loss_abs <= 0) return std::nullopt;
-  const core::Money eq = acct.equity();
-  const core::Money consumed = daily_snapshot - eq;
+  const core::Money consumed = daily_snapshot - equity;
   if (consumed <= 0) return std::nullopt;
   if (consumed_bps(consumed, rules.max_daily_loss_abs) < tun_.daily_loss_trip_bps) {
     return std::nullopt;
@@ -90,10 +98,18 @@ std::optional<KillSwitchTripV1> KillSwitch::check_daily(
   KillSwitchTripV1 t;
   t.reason = KillSwitchReasonV1::DailyLossExceeded;
   t.detail = std::move(detail);
-  t.equity_at_trip_micro = eq;
+  t.equity_at_trip_micro = equity;
   t.headroom_at_trip_micro = std::max<core::Money>(rules.max_daily_loss_abs - consumed, 0);
   t.at_ns = clock_.now_ns();
   return t;
+}
+
+std::optional<KillSwitchTripV1> KillSwitch::check_daily(
+    const account::Account& acct,
+    const account::ChallengeRules& rules,
+    core::Money daily_snapshot) {
+  if (armed() || rules.max_daily_loss_abs <= 0) return std::nullopt;
+  return check_daily_values(acct.equity(), rules, daily_snapshot);
 }
 
 std::optional<KillSwitchTripV1> KillSwitch::check_ws_disconnect(

@@ -56,14 +56,14 @@ double ExchangeSimulator::rng01_() noexcept {
 }
 
 core::Money ExchangeSimulator::balance() const {
-  std::lock_guard<std::mutex> g(mu_);
+  Guard g(mu_, cfg_.thread_safe);
   return balance_;
 }
 
 core::Money ExchangeSimulator::equity() const { return mirror_.equity(); }
 
 core::Money ExchangeSimulator::max_drawdown() const {
-  std::lock_guard<std::mutex> g(mu_);
+  Guard g(mu_, cfg_.thread_safe);
   return max_drawdown_;
 }
 
@@ -201,8 +201,8 @@ void ExchangeSimulator::check_brackets_holding_(Holding& h, const std::string& a
   }
 }
 
-void ExchangeSimulator::tick(const TickV1& t) {
-  std::lock_guard<std::mutex> g(mu_);
+bool ExchangeSimulator::tick(const TickV1& t) {
+  Guard g(mu_, cfg_.thread_safe);
   if (cached_mark_ptr_ && t.base == cached_mark_base_) {
     *cached_mark_ptr_ = t.mark_micro;
   } else {
@@ -211,7 +211,10 @@ void ExchangeSimulator::tick(const TickV1& t) {
     cached_mark_ptr_ = &it->second;
   }
 
-  if (!pending_.empty()) release_due_fills_();
+  const int fills_before = fills_emitted_;
+  if (!pending_.empty()) [[unlikely]] {
+    release_due_fills_();
+  }
   if (active_holdings_ > 0) {
     if (active_holdings_ == 1 && cached_holding_ptr_ && t.base == cached_holding_base_) {
       if (cfg_.honor_brackets) {
@@ -219,7 +222,8 @@ void ExchangeSimulator::tick(const TickV1& t) {
       }
       if (active_holdings_ == 1 && cached_holding_ptr_) {
         const Holding& h = *cached_holding_ptr_;
-        const core::Money u = calc_pnl(h.side, h.avg_entry, t.mark_micro, h.qty);
+        const core::Money delta = core::notional(t.mark_micro, h.qty) - h.entry_notional;
+        const core::Money u = (h.side == core::PositionSide::Long) ? delta : -delta;
         const core::Money eq = balance_ + u;
         if (eq > hwm_) hwm_ = eq;
         const core::Money dd = hwm_ - eq;
@@ -237,7 +241,7 @@ void ExchangeSimulator::tick(const TickV1& t) {
     }
   }
 
-  if (!cfg_.publish_snapshots) return;
+  if (!cfg_.publish_snapshots) return fills_emitted_ != fills_before;
 
   AccountSnapshotV1 s;
   s.account_id = cfg_.account_id;
@@ -252,7 +256,7 @@ void ExchangeSimulator::tick(const TickV1& t) {
   if (max_buf == 1 && cfg_.drop_snapshot_probability <= 0.0 &&
       cfg_.duplicate_snapshot_probability <= 0.0) {
     bus_.publish(std::move(s));
-    return;
+    return true;
   }
 
   stale_buffer_.push_back(std::move(s));
@@ -269,6 +273,7 @@ void ExchangeSimulator::tick(const TickV1& t) {
     }
     bus_.publish(std::move(pub));
   }
+  return true;
 }
 
 void ExchangeSimulator::release_due_fills_() {
@@ -320,6 +325,7 @@ ExecutionReportV1 ExchangeSimulator::apply_entry_fill_(
     h.side = side;
     h.qty = qty;
     h.avg_entry = fill_price;
+    h.entry_notional = notional;
     h.best_mark = fill_price;
     h.breakeven_armed = false;
     h.stop = cmd.stop_trigger_price_micro;
@@ -335,6 +341,7 @@ ExecutionReportV1 ExchangeSimulator::apply_entry_fill_(
     h.qty += qty;
     h.avg_entry = static_cast<core::Price>(
         (static_cast<__int128>(prev_notional + notional) * core::kNanoPerUnit) / h.qty);
+    h.entry_notional = core::notional(h.avg_entry, h.qty);
     if (cmd.stop_trigger_price_micro) h.stop = cmd.stop_trigger_price_micro;
     if (cmd.tp_price_micro) h.tp = cmd.tp_price_micro;
     pos_status = PositionStatusV1::Updated;
@@ -361,6 +368,7 @@ ExecutionReportV1 ExchangeSimulator::apply_entry_fill_(
       h.side = side;
       h.qty = rem;
       h.avg_entry = fill_price;
+      h.entry_notional = core::notional(fill_price, rem);
       h.best_mark = fill_price;
       h.breakeven_armed = false;
       h.stop = cmd.stop_trigger_price_micro;
@@ -376,6 +384,7 @@ ExecutionReportV1 ExchangeSimulator::apply_entry_fill_(
       --active_holdings_;
       if (cached_holding_ptr_ == &h) cached_holding_ptr_ = nullptr;
       h.avg_entry = 0;
+      h.entry_notional = 0;
       h.initial_risk_px = 0;
       h.best_mark = 0;
       h.breakeven_armed = false;
@@ -456,11 +465,14 @@ ExecutionReportV1 ExchangeSimulator::apply_close_fill_(
     --active_holdings_;
     if (cached_holding_ptr_ == &h) cached_holding_ptr_ = nullptr;
     h.avg_entry = 0;
+    h.entry_notional = 0;
     h.initial_risk_px = 0;
     h.best_mark = 0;
     h.breakeven_armed = false;
     h.stop.reset();
     h.tp.reset();
+  } else {
+    h.entry_notional = core::notional(h.avg_entry, h.qty);
   }
 
   FillV1 f;
@@ -500,7 +512,7 @@ void ExchangeSimulator::publish_account_snapshot_(const char* source) {
 }
 
 ExecutionReportV1 ExchangeSimulator::place(const OrderCommandV1& cmd) {
-  std::lock_guard<std::mutex> g(mu_);
+  Guard g(mu_, cfg_.thread_safe);
   ExecutionReportV1 r;
   r.command_uuid = cmd.command_uuid;
   r.intent_uuid = cmd.intent_uuid;
@@ -540,7 +552,7 @@ ExecutionReportV1 ExchangeSimulator::place(const OrderCommandV1& cmd) {
 }
 
 ExecutionReportV1 ExchangeSimulator::cancel_all() {
-  std::lock_guard<std::mutex> g(mu_);
+  Guard g(mu_, cfg_.thread_safe);
   pending_.clear();
   ExecutionReportV1 r;
   r.status = ExecutionStatusV1::Cancelled;
@@ -552,7 +564,7 @@ ExecutionReportV1 ExchangeSimulator::cancel_all() {
 ExecutionReportV1 ExchangeSimulator::close(const std::string& asset_base,
                                            const std::string& /*position_side*/,
                                            core::Qty quantity_nano) {
-  std::lock_guard<std::mutex> g(mu_);
+  Guard g(mu_, cfg_.thread_safe);
   auto it = last_mark_.find(asset_base);
   if (it == last_mark_.end()) {
     // If no tick mark arrived yet, fall back to position entry price if present.
@@ -572,7 +584,7 @@ ExecutionReportV1 ExchangeSimulator::close(const std::string& asset_base,
 }
 
 void ExchangeSimulator::close_all_at_mark() {
-  std::lock_guard<std::mutex> g(mu_);
+  Guard g(mu_, cfg_.thread_safe);
   std::vector<std::pair<std::string, core::Qty>> open;
   for (const auto& [asset, h] : holdings_) {
     if (h.qty > 0) open.emplace_back(asset, h.qty);

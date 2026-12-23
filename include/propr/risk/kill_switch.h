@@ -29,8 +29,15 @@ class KillSwitch {
 
   std::optional<schemas::v1::KillSwitchTripV1> check_floating(
       const account::Account& acct, const account::ChallengeRules& rules);
+  std::optional<schemas::v1::KillSwitchTripV1> check_floating_values(
+      core::Money equity, core::Money high_water_mark,
+      const account::ChallengeRules& rules);
   std::optional<schemas::v1::KillSwitchTripV1> check_daily(
       const account::Account& acct,
+      const account::ChallengeRules& rules,
+      core::Money daily_snapshot);
+  std::optional<schemas::v1::KillSwitchTripV1> check_daily_values(
+      core::Money equity,
       const account::ChallengeRules& rules,
       core::Money daily_snapshot);
   std::optional<schemas::v1::KillSwitchTripV1> check_ws_disconnect(

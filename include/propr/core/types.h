@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <string_view>
 
@@ -22,10 +23,20 @@ using Qty = std::int64_t;
 inline constexpr Qty kNanoPerUnit = 1'000'000'000;
 
 // Compute notional in micro-USDC from (price in micro-USDC/base) * (qty in nano-base).
-inline constexpr Money notional(Price p, Qty q) {
-  // (p * q) / kNanoPerUnit, in micro-USDC. Use __int128 to avoid overflow.
-  __int128 result = (static_cast<__int128>(p) * static_cast<__int128>(q)) / kNanoPerUnit;
-  return static_cast<Money>(result);
+inline constexpr Money notional(Price p, Qty q) noexcept {
+  if (p >= 0 && q >= 0) [[likely]] {
+    const unsigned __int128 prod =
+        static_cast<unsigned __int128>(static_cast<std::uint64_t>(p)) *
+        static_cast<unsigned __int128>(static_cast<std::uint64_t>(q));
+    if (prod <= static_cast<unsigned __int128>(std::numeric_limits<std::uint64_t>::max()))
+        [[likely]] {
+      return static_cast<Money>(static_cast<std::uint64_t>(prod) /
+                                static_cast<std::uint64_t>(kNanoPerUnit));
+    }
+    return static_cast<Money>(prod / static_cast<std::uint64_t>(kNanoPerUnit));
+  }
+  return static_cast<Money>((static_cast<__int128>(p) * static_cast<__int128>(q)) /
+                            kNanoPerUnit);
 }
 
 // Wall-clock instant as nanoseconds since unix epoch UTC.
@@ -69,7 +80,7 @@ struct ChallengeAttemptId {
   bool operator==(const ChallengeAttemptId&) const = default;
 };
 
-// Asset identifier — we only trade single-base perps on Hyperliquid, so it's just the base.
+// Asset identifier (base symbol such as "BTC", "ETH").
 struct Asset {
   std::string base;  // "BTC", "ETH", etc.
   bool operator==(const Asset&) const = default;

@@ -142,7 +142,7 @@ inline SimResult run_strategy_sim(const std::string& strategy_name,
   persist::Journal journal(journal_db);
   journal.begin_batch();
 
-  account::Account account;
+  account::Account account(/*thread_safe=*/false);
   account::ChallengeRules rules;
   rules.initial_balance = rc.initial_balance;
   rules.profit_target_abs = rc.profit_target;
@@ -166,6 +166,7 @@ inline SimResult run_strategy_sim(const std::string& strategy_name,
        .account_id = "harness_acct",
        .honor_brackets = true,
        .publish_snapshots = false,
+       .thread_safe = false,
        .breakeven_trigger_r_bps = rc.breakeven_trigger_r_bps,
        .trail_distance_r_bps = rc.trail_distance_r_bps},
       account, bus, clock);

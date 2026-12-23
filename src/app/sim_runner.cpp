@@ -139,7 +139,7 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
 
   persist::Journal journal(rc_.journal_path.empty() ? ":memory:" : rc_.journal_path);
   journal.begin_batch();
-  account::Account account;
+  account::Account account(/*thread_safe=*/false);
 
   StateMachine sm;
   sm.transition(AppState::Reconciling);
@@ -168,6 +168,7 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
       .starting_balance = rules.initial_balance,
       .honor_brackets = true,
       .publish_snapshots = false,
+      .thread_safe = false,
       .breakeven_trigger_r_bps = cfg_.limits.breakeven_trigger_r_bps,
       .trail_distance_r_bps = cfg_.limits.trail_distance_r_bps,
   };
@@ -221,17 +222,16 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
   strategy::MarketSnapshot snap;
   std::string cached_base;
   strategy::MarketSnapshot::AssetState* cached_state = nullptr;
-  std::int64_t current_day = start_ns / core::Clock::kNsPerDay;
-  auto acct_snap = account.snapshot();
+  std::int64_t next_day_ns = (start_ns / core::Clock::kNsPerDay + 1) * core::Clock::kNsPerDay;
+  auto metrics = account.fast_metrics();
   bool acct_dirty = false;
   core::Money last_checked_equity = sum.initial_equity_micro;
+  core::Money daily_snap = engine.daily_snapshot();
 
   for (const auto& t : ticks) {
-    if (sm.state() != AppState::Live) break;
     clock.set(t.at_ns);
 
-    simulator.tick(t);
-    if (bus.pending() > 0) {
+    if (simulator.tick(t)) [[unlikely]] {
       acct_dirty = true;
       bus.drain([&](core::Event& ev) {
         std::visit(
@@ -247,7 +247,7 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
       });
     }
 
-    if (!cached_state || t.base != cached_base) {
+    if (!cached_state || t.base != cached_base) [[unlikely]] {
       cached_base = t.base;
       cached_state = &snap.asset(t.base);
     }
@@ -255,31 +255,31 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
     if (t.bid_micro > 0) cached_state->bid = t.bid_micro;
     if (t.ask_micro > 0) cached_state->ask = t.ask_micro;
 
-    if (acct_dirty || acct_snap.open_positions > 0) {
-      acct_snap = account.snapshot();
+    if (acct_dirty || metrics.open_positions > 0) {
+      metrics = account.fast_metrics();
       acct_dirty = false;
+      if (metrics.equity < sum.low_equity_micro) {
+        sum.low_equity_micro = metrics.equity;
+      }
     }
     snap.at_ns = t.at_ns;
-    snap.equity = acct_snap.equity;
+    snap.equity = metrics.equity;
     snap.overall_headroom =
-        std::max<core::Money>(acct_snap.equity - rules.dd_floor_from(acct_snap.high_water_mark), 0);
+        std::max<core::Money>(metrics.equity - rules.dd_floor_from(metrics.high_water_mark), 0);
     snap.daily_headroom =
-        std::max<core::Money>(acct_snap.equity - rules.daily_floor_from(engine.daily_snapshot()), 0);
-    if (acct_snap.equity < sum.low_equity_micro) {
-      sum.low_equity_micro = acct_snap.equity;
-    }
+        std::max<core::Money>(metrics.equity - rules.daily_floor_from(daily_snap), 0);
 
-    const std::int64_t day = t.at_ns / core::Clock::kNsPerDay;
-    if (day != current_day) {
-      engine.set_daily_snapshot(acct_snap.equity);
-      current_day = day;
+    if (t.at_ns >= next_day_ns) [[unlikely]] {
+      daily_snap = metrics.equity;
+      engine.set_daily_snapshot(daily_snap);
+      next_day_ns = (t.at_ns / core::Clock::kNsPerDay + 1) * core::Clock::kNsPerDay;
       ++sum.daily_resets;
     }
 
-    if (acct_snap.equity < last_checked_equity) {
-      auto trip = kill.check_floating(account, rules);
-      if (!trip) trip = kill.check_daily(account, rules, engine.daily_snapshot());
-      if (trip) {
+    if (metrics.equity < last_checked_equity) {
+      auto trip = kill.check_floating_values(metrics.equity, metrics.high_water_mark, rules);
+      if (!trip) trip = kill.check_daily_values(metrics.equity, rules, daily_snap);
+      if (trip) [[unlikely]] {
         journal.write_event(trip->at_ns, "kill_switch_trip", R"({"reason":"sim"})");
         sm.transition(AppState::Flattening);
         order_manager.flatten_all(account);
@@ -287,11 +287,11 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
         break;
       }
     }
-    last_checked_equity = acct_snap.equity;
+    last_checked_equity = metrics.equity;
 
-    if (acct_snap.open_positions == 0 ||
+    if (metrics.open_positions == 0 ||
         (snap.by_base.size() > 1 && !account.has_open_position(t.base))) {
-      if (auto intent = strategy->on_market(snap)) {
+      if (auto intent = strategy->on_market(snap)) [[unlikely]] {
         ++sum.intents_emitted;
         if (intent->intent_uuid.empty()) intent->intent_uuid = ulid.next();
         auto d = engine.evaluate(*intent);

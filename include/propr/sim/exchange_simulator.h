@@ -32,6 +32,7 @@ struct SimConfig {
   std::string account_id{"sim_acct_0"};
   bool honor_brackets{false};     // true for strategy sim/backtest; false for raw risk drills
   bool publish_snapshots{true};   // false skips per-tick AccountSnapshotV1 EventBus churn
+  bool thread_safe{true};         // false skips internal mutex in single-threaded backtest loops
   int breakeven_trigger_r_bps{0}; // 10000 = 1.0R favorable excursion promotes stop to breakeven
   int trail_distance_r_bps{0};    // 10000 = 1.0R trailing distance behind peak excursion
 };
@@ -43,7 +44,8 @@ class ExchangeSimulator final : public exec::OrderExecutor {
   ExchangeSimulator(SimConfig cfg, account::Account& mirror,
                     core::EventBus& bus, core::Clock& clock);
 
-  void tick(const schemas::v1::TickV1& t);
+  // Advance simulated market by one tick. Returns true if any event was published.
+  bool tick(const schemas::v1::TickV1& t);
 
   schemas::v1::ExecutionReportV1 place(const schemas::v1::OrderCommandV1& cmd) override;
   schemas::v1::ExecutionReportV1 cancel_all() override;
@@ -77,6 +79,7 @@ class ExchangeSimulator final : public exec::OrderExecutor {
     core::PositionSide side{core::PositionSide::Long};
     core::Qty qty{0};
     core::Price avg_entry{0};
+    core::Money entry_notional{0};
     core::Price initial_risk_px{0};
     core::Price best_mark{0};
     bool breakeven_armed{false};
@@ -104,6 +107,18 @@ class ExchangeSimulator final : public exec::OrderExecutor {
                              schemas::v1::PositionStatusV1 status);
   void publish_account_snapshot_(const char* source);
   double rng01_() noexcept;
+
+  struct Guard {
+    std::mutex* m;
+    explicit Guard(std::mutex& mu, bool enabled) noexcept : m(enabled ? &mu : nullptr) {
+      if (m) m->lock();
+    }
+    ~Guard() noexcept {
+      if (m) m->unlock();
+    }
+    Guard(const Guard&) = delete;
+    Guard& operator=(const Guard&) = delete;
+  };
 
   SimConfig cfg_;
   account::Account& mirror_;
