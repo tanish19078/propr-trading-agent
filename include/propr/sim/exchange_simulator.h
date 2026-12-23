@@ -32,6 +32,8 @@ struct SimConfig {
   std::string account_id{"sim_acct_0"};
   bool honor_brackets{false};     // true for strategy sim/backtest; false for raw risk drills
   bool publish_snapshots{true};   // false skips per-tick AccountSnapshotV1 EventBus churn
+  int breakeven_trigger_r_bps{0}; // 10000 = 1.0R favorable excursion promotes stop to breakeven
+  int trail_distance_r_bps{0};    // 10000 = 1.0R trailing distance behind peak excursion
 };
 
 // Unified deterministic perp simulator (longs + shorts + brackets + fault injection +
@@ -64,12 +66,17 @@ class ExchangeSimulator final : public exec::OrderExecutor {
   int wins_emitted() const { return wins_emitted_; }
   int stops_hit() const { return stops_hit_; }
   int tps_hit() const { return tps_hit_; }
+  int breakeven_moves() const { return breakeven_moves_; }
+  int trail_updates() const { return trail_updates_; }
 
  private:
   struct Holding {
     core::PositionSide side{core::PositionSide::Long};
     core::Qty qty{0};
     core::Price avg_entry{0};
+    core::Price initial_risk_px{0};
+    core::Price best_mark{0};
+    bool breakeven_armed{false};
     std::optional<core::Price> stop;
     std::optional<core::Price> tp;
   };
@@ -119,6 +126,8 @@ class ExchangeSimulator final : public exec::OrderExecutor {
   int wins_emitted_{0};
   int stops_hit_{0};
   int tps_hit_{0};
+  int breakeven_moves_{0};
+  int trail_updates_{0};
   mutable std::mutex mu_;
 };
 

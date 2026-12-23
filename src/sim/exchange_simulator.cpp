@@ -133,21 +133,67 @@ void ExchangeSimulator::check_brackets_(const std::string& asset, core::Price ma
   if (!cfg_.honor_brackets) return;
   auto it = holdings_.find(asset);
   if (it == holdings_.end() || it->second.qty <= 0) return;
-  const Holding& h = it->second;
+  Holding& h = it->second;
   const bool is_long = (h.side == core::PositionSide::Long);
 
-  // Conservative evaluation order: check stop-loss before take-profit.
+  // 1. Evaluate current stop/TP conservatively (stop before TP) BEFORE any trail move.
   const bool hit_stop = h.stop.has_value() && *h.stop > 0 &&
                         (is_long ? mark <= *h.stop : mark >= *h.stop);
   const bool hit_tp = !hit_stop && h.tp.has_value() && *h.tp > 0 &&
                       (is_long ? mark >= *h.tp : mark <= *h.tp);
-  if (!hit_stop && !hit_tp) return;
+  if (hit_stop || hit_tp) {
+    if (hit_stop) ++stops_hit_;
+    if (hit_tp) ++tps_hit_;
+    apply_close_fill_(asset, h.qty, mark,
+                      hit_stop ? PositionStatusV1::StopLossHit
+                               : PositionStatusV1::TakeProfitHit);
+    return;
+  }
 
-  if (hit_stop) ++stops_hit_;
-  if (hit_tp) ++tps_hit_;
-  apply_close_fill_(asset, h.qty, mark,
-                    hit_stop ? PositionStatusV1::StopLossHit
-                             : PositionStatusV1::TakeProfitHit);
+  // 2. Monotonic breakeven promotion & trailing stop ratchet (never widens stop).
+  if (h.initial_risk_px <= 0 ||
+      (cfg_.breakeven_trigger_r_bps <= 0 && cfg_.trail_distance_r_bps <= 0)) {
+    return;
+  }
+
+  if (is_long) {
+    if (mark > h.best_mark) h.best_mark = mark;
+  } else {
+    if (mark < h.best_mark || h.best_mark <= 0) h.best_mark = mark;
+  }
+
+  const core::Price excursion =
+      is_long ? (h.best_mark - h.avg_entry) : (h.avg_entry - h.best_mark);
+
+  if (cfg_.breakeven_trigger_r_bps > 0 && !h.breakeven_armed) {
+    const core::Price trigger = static_cast<core::Price>(
+        (static_cast<__int128>(h.initial_risk_px) * cfg_.breakeven_trigger_r_bps) / 10000);
+    if (excursion >= trigger) {
+      const int rt_bps = 2 * (cfg_.taker_fee_bps + cfg_.slippage_bps);
+      const core::Price cost_buf = static_cast<core::Price>(
+          (static_cast<__int128>(h.avg_entry) * rt_bps) / 10000);
+      core::Price be_stop = is_long ? (h.avg_entry + cost_buf) : (h.avg_entry - cost_buf);
+      if (is_long && be_stop > mark) be_stop = h.avg_entry;
+      if (!is_long && be_stop < mark) be_stop = h.avg_entry;
+      if (be_stop > 0 && (!h.stop || (is_long ? be_stop > *h.stop : be_stop < *h.stop))) {
+        h.stop = be_stop;
+        ++breakeven_moves_;
+      }
+      h.breakeven_armed = true;
+    }
+  }
+
+  if (cfg_.trail_distance_r_bps > 0 &&
+      (cfg_.breakeven_trigger_r_bps <= 0 || h.breakeven_armed)) {
+    const core::Price trail_dist = static_cast<core::Price>(
+        (static_cast<__int128>(h.initial_risk_px) * cfg_.trail_distance_r_bps) / 10000);
+    const core::Price cand =
+        is_long ? (h.best_mark - trail_dist) : (h.best_mark + trail_dist);
+    if (cand > 0 && (!h.stop || (is_long ? cand > *h.stop : cand < *h.stop))) {
+      h.stop = cand;
+      ++trail_updates_;
+    }
+  }
 }
 
 void ExchangeSimulator::tick(const TickV1& t) {
@@ -246,8 +292,16 @@ ExecutionReportV1 ExchangeSimulator::apply_entry_fill_(
     h.side = side;
     h.qty = qty;
     h.avg_entry = fill_price;
+    h.best_mark = fill_price;
+    h.breakeven_armed = false;
     h.stop = cmd.stop_trigger_price_micro;
     h.tp = cmd.tp_price_micro;
+    h.initial_risk_px = 0;
+    if (h.stop && *h.stop > 0) {
+      const core::Price gap =
+          (side == core::PositionSide::Long) ? (fill_price - *h.stop) : (*h.stop - fill_price);
+      if (gap > 0) h.initial_risk_px = gap;
+    }
   } else if (h.side == side) {
     const core::Money prev_notional = core::notional(h.avg_entry, h.qty);
     h.qty += qty;
@@ -274,12 +328,23 @@ ExecutionReportV1 ExchangeSimulator::apply_entry_fill_(
       h.side = side;
       h.qty = rem;
       h.avg_entry = fill_price;
+      h.best_mark = fill_price;
+      h.breakeven_armed = false;
       h.stop = cmd.stop_trigger_price_micro;
       h.tp = cmd.tp_price_micro;
+      h.initial_risk_px = 0;
+      if (h.stop && *h.stop > 0) {
+        const core::Price gap =
+            (side == core::PositionSide::Long) ? (fill_price - *h.stop) : (*h.stop - fill_price);
+        if (gap > 0) h.initial_risk_px = gap;
+      }
       pos_status = PositionStatusV1::Opened;
     } else if (h.qty == 0) {
       --active_holdings_;
       h.avg_entry = 0;
+      h.initial_risk_px = 0;
+      h.best_mark = 0;
+      h.breakeven_armed = false;
       h.stop.reset();
       h.tp.reset();
       pos_status = PositionStatusV1::Closed;
@@ -351,6 +416,9 @@ ExecutionReportV1 ExchangeSimulator::apply_close_fill_(
   if (h.qty == 0) {
     --active_holdings_;
     h.avg_entry = 0;
+    h.initial_risk_px = 0;
+    h.best_mark = 0;
+    h.breakeven_armed = false;
     h.stop.reset();
     h.tp.reset();
   }
