@@ -66,9 +66,9 @@ class RangeMR final : public Strategy {
   }
 
   std::optional<IntentV1> on_market(const MarketSnapshot& snap) override {
-    const auto it = snap.by_base.find(std::string_view{params_.asset_base});
-    if (it == snap.by_base.end()) return std::nullopt;
-    const auto& state = it->second;
+    const auto* st = snap.find_asset(params_.asset_base);
+    if (!st) return std::nullopt;
+    const auto& state = *st;
     const auto window = static_cast<std::size_t>(params_.bband_window);
     if (state.recent_marks.size() < window) return std::nullopt;
 
@@ -80,17 +80,11 @@ class RangeMR final : public Strategy {
       if (er_bps > params_.max_efficiency_bps) return std::nullopt;
     }
 
-    // O(1) exact integer rolling mean via prefix sum.
-    const double inv_w = 1.0 / static_cast<double>(window);
-    const double mean = static_cast<double>(state.recent_marks.sum_last(window)) * inv_w;
-
-    const auto slice = state.recent_marks.span_last(window);
-    double variance = 0.0;
-    for (Price v : slice) {
-      const double d = static_cast<double>(v) - mean;
-      variance += d * d;
-    }
-    const double stdev = std::sqrt(variance * inv_w);
+    // O(1) exact integer rolling mean & __int128 population stdev.
+    const double mean =
+        static_cast<double>(state.recent_marks.sum_last(window)) /
+        static_cast<double>(window);
+    const double stdev = state.recent_marks.stdev_last(window);
 
     const double realised_bps = (stdev / std::max(mean, 1.0)) * 10000.0;
     if (realised_bps > params_.realised_vol_max_bps) return std::nullopt;

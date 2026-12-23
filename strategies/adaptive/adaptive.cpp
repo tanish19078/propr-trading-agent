@@ -77,9 +77,9 @@ class Adaptive final : public Strategy {
 
   std::optional<IntentV1> on_market(const MarketSnapshot& snap) override {
     if (!trend_ || !range_) return std::nullopt;
-    const auto it = snap.by_base.find(std::string_view{params_.asset_base});
-    if (it == snap.by_base.end()) return std::nullopt;
-    const auto& q = it->second.recent_marks;
+    const auto* st = snap.find_asset(params_.asset_base);
+    if (!st) return std::nullopt;
+    const auto& q = st->recent_marks;
     const auto w = static_cast<std::size_t>(params_.er_window);
     if (q.size() <= w) return std::nullopt;
 

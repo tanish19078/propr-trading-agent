@@ -10,6 +10,7 @@
 #include "propr/app/state_machine.h"
 #include "propr/core/ulid.h"
 #include "propr/risk/sizing_policy.h"
+#include "propr/strategy/market_snapshot.h"
 
 using propr::account::Account;
 using propr::core::Money;
@@ -103,4 +104,36 @@ TEST(Invariants, BlindAndHaltedNeverAllowNewEntries) {
     EXPECT_FALSE(sm.allows_new_entries())
         << "state=" << propr::app::to_string(sm.state());
   }
+}
+
+TEST(Invariants, PriceRingO1VarianceMatchesTwoPass) {
+  std::mt19937_64 rng(0x51A75ULL);
+  propr::strategy::PriceRing ring(300);
+  double px = 60'000.0;
+  for (int i = 0; i < 1200; ++i) {
+    // Include regime drift so prices move far from origin (tests no cancellation).
+    const double step = ((i / 300) % 2 == 0) ? 1.0005 : 0.9994;
+    px *= step * (1.0 + (static_cast<double>(rng() % 201) - 100.0) * 1e-5);
+    ring.push(static_cast<propr::core::Price>(px * propr::core::kMicroPerUnit));
+    if (ring.size() >= 100 && (i % 17 == 0)) {
+      const std::size_t w = 100;
+      const auto sl = ring.span_last(w);
+      double mean = 0.0;
+      for (auto v : sl) mean += static_cast<double>(v);
+      mean /= static_cast<double>(w);
+      double ref_var = 0.0;
+      for (auto v : sl) {
+        const double d = static_cast<double>(v) - mean;
+        ref_var += d * d;
+      }
+      ref_var /= static_cast<double>(w);
+      const double fast_var = ring.variance_last(w);
+      ASSERT_NEAR(fast_var, ref_var, std::max(1.0, ref_var * 1e-9)) << "i=" << i;
+    }
+  }
+  // Constant series must produce exactly 0 variance.
+  propr::strategy::PriceRing flat(64);
+  for (int i = 0; i < 100; ++i) flat.push(95'000'000'000LL);
+  EXPECT_EQ(flat.variance_last(50), 0.0);
+  EXPECT_EQ(flat.stdev_last(50), 0.0);
 }

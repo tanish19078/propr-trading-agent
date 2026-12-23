@@ -57,9 +57,9 @@ class MaCross final : public Strategy {
 
   std::optional<IntentV1> on_market(const MarketSnapshot& snap) override {
     ++ticks_since_last_entry_;
-    const auto it = snap.by_base.find(std::string_view{params_.asset_base});
-    if (it == snap.by_base.end()) return std::nullopt;
-    const auto& q = it->second.recent_marks;
+    const auto* st = snap.find_asset(params_.asset_base);
+    if (!st) return std::nullopt;
+    const auto& q = st->recent_marks;
     const auto slow_n = static_cast<std::size_t>(params_.slow_ma);
     if (q.size() < slow_n) return std::nullopt;
 
@@ -82,7 +82,7 @@ class MaCross final : public Strategy {
     }
 
     ticks_since_last_entry_ = 0;
-    return make_intent_(snap.at_ns, sign > 0, static_cast<double>(it->second.mark));
+    return make_intent_(snap.at_ns, sign > 0, static_cast<double>(st->mark));
   }
 
  private:

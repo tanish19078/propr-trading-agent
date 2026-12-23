@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -14,8 +15,8 @@
 namespace propr::strategy {
 
 // Double-mapped (mirrored) contiguous ring buffer of fixed-point marks with O(1)
-// cumulative prefix sums for exact integer SMA, ATR, and Kaufman Efficiency Ratio.
-// Any window slice is a single contiguous pointer range in L1 cache.
+// cumulative prefix sums for exact integer SMA, ATR, Kaufman Efficiency Ratio,
+// and cancellation-free __int128 rolling variance/stdev.
 class PriceRing {
  public:
   explicit PriceRing(std::size_t cap = 500) { reset_capacity(cap); }
@@ -32,41 +33,47 @@ class PriceRing {
     buf_.assign(cap * 2, 0);
     psum_.assign(cap * 2, 0);
     pabs_.assign(cap * 2, 0);
+    psq_.assign(cap * 2, 0);
     cap_ = cap;
     size_ = 0;
     head_ = 0;
     cum_sum_ = 0;
     cum_abs_ = 0;
+    cum_sq_ = 0;
+    origin_ = 0;
     last_price_ = 0;
+    total_pushes_ = 0;
     for (core::Price p : saved) push(p);
   }
 
   void push(core::Price p) noexcept {
+    if (total_pushes_ == 0) origin_ = p;
     const std::uint64_t diff =
         size_ > 0
             ? static_cast<std::uint64_t>(p >= last_price_ ? (p - last_price_)
                                                           : (last_price_ - p))
             : 0ULL;
+    const __int128 delta = static_cast<__int128>(p) - static_cast<__int128>(origin_);
     cum_sum_ += static_cast<std::uint64_t>(p);
     cum_abs_ += diff;
+    cum_sq_ += static_cast<unsigned __int128>(delta * delta);
     last_price_ = p;
+    ++total_pushes_;
+
+    const std::size_t slot = (size_ < cap_) ? size_ : head_;
+    buf_[slot] = p;
+    buf_[slot + cap_] = p;
+    psum_[slot] = cum_sum_;
+    psum_[slot + cap_] = cum_sum_;
+    pabs_[slot] = cum_abs_;
+    pabs_[slot + cap_] = cum_abs_;
+    psq_[slot] = cum_sq_;
+    psq_[slot + cap_] = cum_sq_;
 
     if (size_ < cap_) {
-      buf_[size_] = p;
-      buf_[size_ + cap_] = p;
-      psum_[size_] = cum_sum_;
-      psum_[size_ + cap_] = cum_sum_;
-      pabs_[size_] = cum_abs_;
-      pabs_[size_ + cap_] = cum_abs_;
       ++size_;
       if (size_ == cap_) head_ = 0;
     } else {
-      buf_[head_] = p;
-      buf_[head_ + cap_] = p;
-      psum_[head_] = cum_sum_;
-      psum_[head_ + cap_] = cum_sum_;
-      pabs_[head_] = cum_abs_;
-      pabs_[head_ + cap_] = cum_abs_;
       if (++head_ == cap_) head_ = 0;
     }
   }
@@ -74,6 +81,7 @@ class PriceRing {
   std::size_t size() const noexcept { return size_; }
   std::size_t capacity() const noexcept { return cap_; }
   bool empty() const noexcept { return size_ == 0; }
+  std::uint64_t total_pushes() const noexcept { return total_pushes_; }
 
   const core::Price* data() const noexcept {
     return buf_.data() + (size_ < cap_ ? 0 : head_);
@@ -87,7 +95,7 @@ class PriceRing {
     return {data() + (size_ - n), n};
   }
 
-  // O(1) exact integer sum of the last `n` marks (requires 1 <= n < size() or n == size()).
+  // O(1) exact integer sum of the last `n` marks.
   std::int64_t sum_last(std::size_t n) const noexcept {
     if (n == 0) return 0;
     const std::uint64_t* ps = psum_.data() + (size_ < cap_ ? 0 : head_);
@@ -95,7 +103,6 @@ class PriceRing {
     if (n < size_) {
       return static_cast<std::int64_t>(newest - ps[size_ - 1 - n]);
     }
-    // Exact full-window fallback when n == size() == cap_ (no prior prefix slot).
     if (size_ < cap_) return static_cast<std::int64_t>(newest);
     std::int64_t sum = 0;
     for (core::Price v : span()) sum += v;
@@ -107,6 +114,38 @@ class PriceRing {
     if (n == 0 || size_ <= n) return 0;
     const std::uint64_t* pa = pabs_.data() + (size_ < cap_ ? 0 : head_);
     return static_cast<std::int64_t>(pa[size_ - 1] - pa[size_ - 1 - n]);
+  }
+
+  // O(1) population variance over the last `n` marks via shifted-origin __int128
+  // sum of squares (zero catastrophic cancellation even at large price levels).
+  double variance_last(std::size_t n) const noexcept {
+    if (n <= 1 || size_ < n) return 0.0;
+    unsigned __int128 sum_sq = 0;
+    if (n < size_) {
+      const unsigned __int128* p2 = psq_.data() + (size_ < cap_ ? 0 : head_);
+      sum_sq = p2[size_ - 1] - p2[size_ - 1 - n];
+    } else if (size_ < cap_) {
+      sum_sq = psq_[size_ - 1];
+    } else {
+      for (core::Price v : span()) {
+        const __int128 d = static_cast<__int128>(v) - static_cast<__int128>(origin_);
+        sum_sq += static_cast<unsigned __int128>(d * d);
+      }
+    }
+    const __int128 sum_delta =
+        static_cast<__int128>(sum_last(n)) -
+        static_cast<__int128>(n) * static_cast<__int128>(origin_);
+    const unsigned __int128 n_sum_sq = static_cast<unsigned __int128>(n) * sum_sq;
+    const unsigned __int128 sq_sum =
+        static_cast<unsigned __int128>(sum_delta * sum_delta);
+    if (n_sum_sq <= sq_sum) return 0.0;
+    const double dn = static_cast<double>(n);
+    return static_cast<double>(n_sum_sq - sq_sum) / (dn * dn);
+  }
+
+  // O(1) population standard deviation over the last `n` marks.
+  double stdev_last(std::size_t n) const noexcept {
+    return std::sqrt(variance_last(n));
   }
 
   // O(1) Kaufman Efficiency Ratio over the last `n` steps: |net move| / path length in [0, 1].
@@ -123,12 +162,16 @@ class PriceRing {
   std::vector<core::Price> buf_;
   std::vector<std::uint64_t> psum_;
   std::vector<std::uint64_t> pabs_;
+  std::vector<unsigned __int128> psq_;
   std::size_t cap_{0};
   std::size_t size_{0};
   std::size_t head_{0};
   std::uint64_t cum_sum_{0};
   std::uint64_t cum_abs_{0};
+  unsigned __int128 cum_sq_{0};
+  core::Price origin_{0};
   core::Price last_price_{0};
+  std::uint64_t total_pushes_{0};
 };
 
 struct TransparentStringHash {
@@ -163,7 +206,21 @@ struct MarketSnapshot {
   core::Money overall_headroom{0};
   core::Nanos at_ns{0};
 
+  // Zero-hash single-asset fast path with seamless fallback for multi-asset books.
+  const AssetState* find_asset(std::string_view base) const noexcept {
+    if (by_base.size() == 1) {
+      const auto& kv = *by_base.begin();
+      return kv.first == base ? &kv.second : nullptr;
+    }
+    const auto it = by_base.find(base);
+    return it != by_base.end() ? &it->second : nullptr;
+  }
+
   AssetState& asset(std::string_view base) {
+    if (by_base.size() == 1) {
+      auto it = by_base.begin();
+      if (it->first == base) return it->second;
+    }
     auto it = by_base.find(base);
     if (it != by_base.end()) return it->second;
     return by_base.emplace(std::string(base), AssetState{}).first->second;
