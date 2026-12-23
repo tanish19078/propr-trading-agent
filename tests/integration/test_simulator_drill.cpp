@@ -413,3 +413,71 @@ TEST(SimulatorDrill, TrailingStopRatchetsMonotonicallyAndLocksGains) {
   run_side(true);
   run_side(false);
 }
+
+TEST(SimulatorDrill, TracksLossesAndMaxConsecutiveLossStreak) {
+  propr::test_support::FakeClock clock{1'700'000'000'000'000'000LL};
+  core::EventBus bus;
+  core::Ulid ulid;
+  persist::Journal journal(":memory:");
+
+  account::Account account;
+  account::ChallengeRules rules;
+  rules.initial_balance = usdc(10000);
+  rules.max_overall_dd_abs = usdc(500);
+  rules.max_daily_loss_abs = usdc(200);
+
+  app::StateMachine sm;
+  sm.transition(app::AppState::Reconciling);
+  sm.transition(app::AppState::Live);
+
+  risk::RateLimiter rate(10000, 5000, clock);
+  risk::LeverageCap lev(3, 2);
+  risk::SizingPolicy sizing;
+  risk::KillSwitch kill({}, clock);
+
+  sim::ExchangeSimulator simulator(
+      {.taker_fee_bps = 0,
+       .slippage_bps = 0,
+       .starting_balance = usdc(10000),
+       .honor_brackets = true,
+       .publish_snapshots = false},
+      account, bus, clock);
+
+  const std::string secret = "streak-secret";
+  risk::RiskEngine engine(account, rules, sm, kill, rate, lev, sizing, ulid, clock,
+                          secret);
+  engine.set_daily_snapshot(account.equity());
+  exec::OrderManager om(simulator, journal, sm, clock, secret);
+
+  auto tick_at = [&](double px) {
+    schemas::v1::TickV1 t;
+    t.base = "BTC";
+    t.mark_micro = static_cast<core::Price>(px * core::kMicroPerUnit);
+    t.at_ns = clock.now_ns();
+    simulator.tick(t);
+    clock.advance(1'000'000'000LL);
+  };
+
+  auto open_and_resolve = [&](double entry, double stop, double tp, double exit_px) {
+    tick_at(entry);
+    auto intent = mk_long_intent(entry, stop, 1'000'000);
+    intent.take_profit_price_micro = static_cast<core::Price>(tp * core::kMicroPerUnit);
+    auto d = engine.evaluate(intent);
+    ASSERT_NE(d.outcome, schemas::v1::RiskOutcomeV1::Reject);
+    ASSERT_TRUE(d.command.has_value());
+    ASSERT_EQ(om.execute(*d.command).status, schemas::v1::ExecutionStatusV1::Filled);
+    tick_at(exit_px);
+    ASSERT_TRUE(account.open_positions().empty());
+  };
+
+  // 2 losses -> 1 win -> 1 loss => losses=3, wins=1, max_consecutive_losses=2.
+  open_and_resolve(60'000.0, 59'000.0, 62'000.0, 59'000.0);
+  open_and_resolve(60'000.0, 59'000.0, 62'000.0, 59'000.0);
+  open_and_resolve(60'000.0, 59'000.0, 62'000.0, 62'000.0);
+  open_and_resolve(60'000.0, 59'000.0, 62'000.0, 59'000.0);
+
+  EXPECT_EQ(simulator.closes_emitted(), 4);
+  EXPECT_EQ(simulator.wins_emitted(), 1);
+  EXPECT_EQ(simulator.losses_emitted(), 3);
+  EXPECT_EQ(simulator.max_consecutive_losses(), 2);
+}

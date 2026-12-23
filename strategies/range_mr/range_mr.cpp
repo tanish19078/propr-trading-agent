@@ -27,6 +27,7 @@ struct Params {
   int bband_stdev_x{100};  // 100 = 1.0 stdev
   int take_profit_to_mid_bps{5};
   int hard_stop_outer_band_bps{50};
+  int stop_stdev_x{0};  // >0 places stop at (stop_stdev_x * 0.01) * stdev beyond outer band
   Qty quantity_nano{1'000'000};
   int realised_vol_max_bps{35};
   int min_tp_bps{0};            // skip entries whose expected reward < min_tp_bps
@@ -50,6 +51,7 @@ class RangeMR final : public Strategy {
           y["take_profit_to_mid_bps"].as<int>(params_.take_profit_to_mid_bps);
       params_.hard_stop_outer_band_bps =
           y["hard_stop_outer_band_bps"].as<int>(params_.hard_stop_outer_band_bps);
+      if (y["stop_stdev_x"]) params_.stop_stdev_x = y["stop_stdev_x"].as<int>();
       params_.quantity_nano =
           static_cast<Qty>(y["quantity_nano"].as<long long>(params_.quantity_nano));
       params_.realised_vol_max_bps =
@@ -101,7 +103,7 @@ class RangeMR final : public Strategy {
         return std::nullopt;
       }
       ticks_since_last_entry_ = 0;
-      return make_intent_(snap.at_ns, true, mark, tp, lower);
+      return make_intent_(snap.at_ns, true, mark, tp, lower, stdev);
     }
     if (mark >= upper) {
       const double tp = mean * (1.0 + bps(params_.take_profit_to_mid_bps));
@@ -110,23 +112,26 @@ class RangeMR final : public Strategy {
         return std::nullopt;
       }
       ticks_since_last_entry_ = 0;
-      return make_intent_(snap.at_ns, false, mark, tp, upper);
+      return make_intent_(snap.at_ns, false, mark, tp, upper, stdev);
     }
     return std::nullopt;
   }
 
  private:
   IntentV1 make_intent_(core::Nanos at_ns, bool is_long, double mark,
-                        double tp, double outer) const {
+                        double tp, double outer, double stdev) const {
     IntentV1 i;
     i.strategy_name = name();
     i.kind = is_long ? IntentKindV1::OpenLong : IntentKindV1::OpenShort;
     i.asset_base = params_.asset_base;
     i.quantity_nano = params_.quantity_nano;
     i.suggested_entry_price_micro = static_cast<Price>(mark);
-    const double stop = is_long
-                            ? outer * (1.0 - bps(params_.hard_stop_outer_band_bps))
-                            : outer * (1.0 + bps(params_.hard_stop_outer_band_bps));
+    const double stop =
+        params_.stop_stdev_x > 0
+            ? (is_long ? outer - (params_.stop_stdev_x * 0.01) * stdev
+                       : outer + (params_.stop_stdev_x * 0.01) * stdev)
+            : (is_long ? outer * (1.0 - bps(params_.hard_stop_outer_band_bps))
+                       : outer * (1.0 + bps(params_.hard_stop_outer_band_bps)));
     i.stop_loss_price_micro = static_cast<Price>(std::max(stop, 1.0));
     i.take_profit_price_micro = static_cast<Price>(std::max(tp, 1.0));
     i.emitted_at_ns = at_ns;

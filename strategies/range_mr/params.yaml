@@ -6,6 +6,7 @@ bband_window: 250
 bband_stdev_x: 220         # 2.2 stdev stretch so reversion clears fees + slippage
 take_profit_to_mid_bps: 0  # target full mean reversion
 hard_stop_outer_band_bps: 80
+stop_stdev_x: 150          # 1.5 stdev beyond outer band (3.7-sigma tail stop -> ~1.47:1 R:R)
 quantity_nano: 100000      # 0.0001 BTC nominal ceiling; raise for full RiskEngine sizing
 
 realised_vol_max_bps: 50
