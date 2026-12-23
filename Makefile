@@ -1,17 +1,19 @@
-.PHONY: configure build test sim bench backtest clean \
-        kill-switch-drill simulator-drill strategy-sim format tidy
+.PHONY: configure build test sim bench backtest hl-info hl-dry-run clean \
+        kill-switch-drill simulator-drill strategy-sim hyperliquid-test format tidy
 
 BUILD_DIR ?= build
 BUILD_TYPE ?= Release
 DATA ?= data/sample_btc.csv
 STRATEGY ?= adaptive
+PARAMS ?= strategies/$(STRATEGY)/params.yaml
+ASSET ?= BTC
 
 ifneq ($(strip $(VCPKG_ROOT)),)
   CMAKE_TOOLCHAIN_ARG = -DCMAKE_TOOLCHAIN_FILE=$(VCPKG_ROOT)/scripts/buildsystems/vcpkg.cmake
 endif
 
 configure:
-	cmake -B $(BUILD_DIR) -S . -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) $(CMAKE_TOOLCHAIN_ARG)
+	cmake -B $(BUILD_DIR) -S . -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) -DPROPR_WERROR=ON $(CMAKE_TOOLCHAIN_ARG)
 
 build: configure
 	cmake --build $(BUILD_DIR) -j
@@ -28,6 +30,9 @@ simulator-drill: build
 strategy-sim: build
 	$(BUILD_DIR)/tests/test_strategy_sim
 
+hyperliquid-test: build
+	$(BUILD_DIR)/tests/test_hyperliquid
+
 bench: build
 	$(BUILD_DIR)/app/propr_agent --bench
 
@@ -37,7 +42,13 @@ sim: build
 backtest: build
 	$(BUILD_DIR)/backtest/propr_backtest \
 	  --strategy $(STRATEGY) \
-	  --params strategies/$(STRATEGY)/params.yaml --data $(DATA)
+	  --params $(PARAMS) --data $(DATA)
+
+hl-info: build
+	$(BUILD_DIR)/app/propr_agent --hl-info-check
+
+hl-dry-run: build
+	$(BUILD_DIR)/app/propr_agent --live-hl --dry-run --asset $(ASSET) --strategy $(STRATEGY)
 
 format:
 	find include src strategies tests app backtest \( -name '*.h' -o -name '*.cpp' \) \

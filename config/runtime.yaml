@@ -1,5 +1,5 @@
-# Venue-agnostic core trading system configuration.
-# Plug in any exchange OrderExecutor adapter once offline validation passes.
+# Runtime risk, path, and strategy configuration (shared by --sim, propr_backtest, and --live-hl).
+# Live Hyperliquid credentials belong in environment variables (see config/.env.example), never here.
 
 rules:
   initial_balance_usdc: 5000

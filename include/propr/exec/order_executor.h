@@ -6,7 +6,7 @@ namespace propr::exec {
 
 // Venue-agnostic execution boundary. Implementations:
 //   - sim::ExchangeSimulator: deterministic in-process perp simulator.
-//   - Any future live exchange/broker API adapter.
+//   - venue::HyperliquidExecutor: optional Hyperliquid Perps L1 adapter (propr_hyperliquid).
 //
 // OrderManager holds an OrderExecutor& and never depends on a concrete venue.
 class OrderExecutor {
