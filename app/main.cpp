@@ -11,14 +11,19 @@
 #include "propr/log/logger.h"
 #include "propr/schemas/sign.h"
 #include "propr/strategy/market_snapshot.h"
+#ifdef PROPR_HAS_HYPERLIQUID
+#include "propr/venue/hyperliquid_runner.h"
+#endif
 
 namespace {
 
 void usage() {
   std::cout <<
-      "usage: propr_agent [--config PATH] [--sim] [--bench] [--ticks N] [--seed S]\n"
-      "                   [--strategy NAME] [--params PATH] [--journal PATH]\n"
-      "                   [--gen-sample TICKS OUT.csv]\n"
+      "usage: propr_agent [--config PATH] [--sim | --bench | --live-hl | --hl-info-check]\n"
+      "                   [--ticks N] [--seed S] [--strategy NAME] [--params PATH]\n"
+      "                   [--journal PATH] [--gen-sample TICKS OUT.csv]\n"
+      "                   [--dry-run] [--mainnet --i-understand-mainnet]\n"
+      "                   [--poll-ms N] [--max-polls N] [--asset COIN]\n"
       "\n"
       "  --config PATH            YAML config file (default: config/runtime.yaml)\n"
       "  --sim                    Run offline simulator session (default mode)\n"
@@ -28,7 +33,15 @@ void usage() {
       "  --strategy NAME          Built-in strategy (adaptive, range_mr, momentum, donchian, ma_cross)\n"
       "  --params PATH            Strategy YAML params override\n"
       "  --journal PATH           SQLite journal path (default: :memory:)\n"
-      "  --gen-sample TICKS PATH  Generate deterministic synthetic CSV data\n";
+      "  --gen-sample TICKS PATH  Generate deterministic synthetic CSV data\n"
+      "  --hl-info-check          Read-only Hyperliquid /info smoke test (no key required)\n"
+      "  --live-hl                Run live Hyperliquid Perps session (default: testnet)\n"
+      "  --dry-run                Sign Hyperliquid actions locally without POST /exchange\n"
+      "  --mainnet                Target Hyperliquid mainnet (requires --i-understand-mainnet)\n"
+      "  --i-understand-mainnet   Explicit safety opt-in required alongside --mainnet\n"
+      "  --poll-ms N              Hyperliquid REST poll interval in ms (default: 2000)\n"
+      "  --max-polls N            Stop after N polls (default: 0 = unlimited)\n"
+      "  --asset COIN             Target perp symbol for --live-hl (default: BTC)\n";
 }
 
 int run_benchmarks(const propr::config::RuntimeConfig& cfg) {
@@ -113,8 +126,16 @@ int run_benchmarks(const propr::config::RuntimeConfig& cfg) {
 int main(int argc, char** argv) {
   std::string config_path = "config/runtime.yaml";
   std::string strategy_override, params_override;
-  std::string journal_path = ":memory:";
+  std::string journal_path;
   bool bench = false;
+  bool live_hl = false;
+  bool hl_info_check = false;
+  bool dry_run = false;
+  bool mainnet = false;
+  bool allow_mainnet = false;
+  int poll_ms = 2000;
+  int max_polls = 0;
+  std::string asset = "BTC";
   int sim_ticks = 2000;
   std::uint64_t sim_seed = 42;
   long long gen_ticks = 0;
@@ -128,6 +149,22 @@ int main(int argc, char** argv) {
       // default offline mode
     } else if (a == "--bench") {
       bench = true;
+    } else if (a == "--live-hl") {
+      live_hl = true;
+    } else if (a == "--hl-info-check") {
+      hl_info_check = true;
+    } else if (a == "--dry-run") {
+      dry_run = true;
+    } else if (a == "--mainnet") {
+      mainnet = true;
+    } else if (a == "--i-understand-mainnet") {
+      allow_mainnet = true;
+    } else if (a == "--poll-ms" && i + 1 < argc) {
+      poll_ms = std::stoi(argv[++i]);
+    } else if (a == "--max-polls" && i + 1 < argc) {
+      max_polls = std::stoi(argv[++i]);
+    } else if (a == "--asset" && i + 1 < argc) {
+      asset = argv[++i];
     } else if (a == "--ticks" && i + 1 < argc) {
       sim_ticks = std::stoi(argv[++i]);
     } else if (a == "--seed" && i + 1 < argc) {
@@ -145,6 +182,15 @@ int main(int argc, char** argv) {
       usage();
       return 0;
     }
+  }
+
+  if (hl_info_check) {
+#ifdef PROPR_HAS_HYPERLIQUID
+    return propr::venue::HyperliquidRunner::run_info_check(mainnet);
+#else
+    std::cerr << "Hyperliquid support was not compiled in (requires libcurl + OpenSSL).\n";
+    return 2;
+#endif
   }
 
   if (gen_ticks > 0) {
@@ -167,12 +213,33 @@ int main(int argc, char** argv) {
   propr::log::init(cfg.paths.log_path);
   if (bench) return run_benchmarks(cfg);
 
+  if (live_hl) {
+#ifdef PROPR_HAS_HYPERLIQUID
+    propr::venue::HyperliquidRunner::Config hrc{
+        .mainnet = mainnet,
+        .allow_mainnet = allow_mainnet,
+        .dry_run = dry_run,
+        .poll_ms = poll_ms,
+        .max_polls = max_polls,
+        .asset = asset,
+        .strategy_name = strategy_override,
+        .params_path = params_override,
+        .journal_path = journal_path,
+    };
+    propr::venue::HyperliquidRunner runner(std::move(cfg), std::move(hrc));
+    return runner.run();
+#else
+    std::cerr << "Hyperliquid support was not compiled in (requires libcurl + OpenSSL).\n";
+    return 2;
+#endif
+  }
+
   propr::app::SimRunner::Config rc{
       .ticks = sim_ticks,
       .seed = sim_seed,
       .strategy_name = strategy_override,
       .params_path = params_override,
-      .journal_path = journal_path,
+      .journal_path = journal_path.empty() ? ":memory:" : journal_path,
   };
   propr::app::SimRunner runner(std::move(cfg), std::move(rc));
   return runner.run();

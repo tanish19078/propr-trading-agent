@@ -1,2 +1,6 @@
 add_executable(propr_agent main.cpp)
 target_link_libraries(propr_agent PRIVATE propr_core)
+if(TARGET propr_hyperliquid)
+  target_link_libraries(propr_agent PRIVATE propr_hyperliquid)
+  target_compile_definitions(propr_agent PRIVATE PROPR_HAS_HYPERLIQUID=1)
+endif()
