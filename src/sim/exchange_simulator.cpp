@@ -4,133 +4,273 @@
 
 namespace propr::sim {
 
-using propr::schemas::v1::AccountSnapshotV1;
-using propr::schemas::v1::ExecutionReportV1;
-using propr::schemas::v1::ExecutionStatusV1;
-using propr::schemas::v1::FillV1;
-using propr::schemas::v1::OrderCommandV1;
-using propr::schemas::v1::PositionStatusV1;
-using propr::schemas::v1::PositionUpdateV1;
-using propr::schemas::v1::TickV1;
+namespace {
+using schemas::v1::AccountSnapshotV1;
+using schemas::v1::ExecutionReportV1;
+using schemas::v1::ExecutionStatusV1;
+using schemas::v1::FillV1;
+using schemas::v1::OrderCommandV1;
+using schemas::v1::PositionStatusV1;
+using schemas::v1::PositionUpdateV1;
+using schemas::v1::TickV1;
+
+core::Price apply_slip(core::Price mark, bool is_buy, int bps) noexcept {
+  const __int128 factor = is_buy ? (10000 + bps) : (10000 - bps);
+  return static_cast<core::Price>((static_cast<__int128>(mark) * factor) / 10000);
+}
+
+core::Money fee_for(core::Money notional_micro, int fee_bps) noexcept {
+  return static_cast<core::Money>(
+      (static_cast<__int128>(notional_micro) * fee_bps) / 10000);
+}
+
+core::Money calc_pnl(core::PositionSide side, core::Price entry,
+                     core::Price exit_px, core::Qty qty) noexcept {
+  const core::Money delta = core::notional(exit_px, qty) - core::notional(entry, qty);
+  return side == core::PositionSide::Long ? delta : -delta;
+}
+}  // namespace
 
 ExchangeSimulator::ExchangeSimulator(SimConfig cfg, account::Account& mirror,
                                      core::EventBus& bus, core::Clock& clock)
-    : cfg_(cfg),
+    : cfg_(std::move(cfg)),
       mirror_(mirror),
       bus_(bus),
       clock_(clock),
-      rng_(cfg.seed),
-      balance_(cfg.starting_balance),
-      hwm_(cfg.starting_balance) {
+      rng_state_(cfg_.seed ^ 0x9E3779B97F4A7C15ULL),
+      balance_(cfg_.starting_balance),
+      hwm_(cfg_.starting_balance) {
   mirror_.set_id(core::AccountId{cfg_.account_id});
+  mirror_.clear_positions();
   mirror_.apply_account_update(balance_, 0, 0, 0, hwm_);
   publish_account_snapshot_("boot");
 }
 
-double ExchangeSimulator::rng01_() {
-  std::uniform_real_distribution<double> d(0.0, 1.0);
-  return d(rng_);
+double ExchangeSimulator::rng01_() noexcept {
+  rng_state_ += 0x9E3779B97F4A7C15ULL;
+  std::uint64_t z = rng_state_;
+  z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+  z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+  z ^= (z >> 31);
+  return static_cast<double>(z >> 11) * (1.0 / 9007199254740992.0);
 }
 
 core::Money ExchangeSimulator::balance() const {
   std::lock_guard<std::mutex> g(mu_);
   return balance_;
 }
+
 core::Money ExchangeSimulator::equity() const { return mirror_.equity(); }
+
+core::Money ExchangeSimulator::max_drawdown() const {
+  std::lock_guard<std::mutex> g(mu_);
+  return max_drawdown_;
+}
+
+void ExchangeSimulator::recompute_and_sync_mirror_() {
+  core::Money total_upnl = 0;
+  for (const auto& [asset, h] : holdings_) {
+    if (h.qty <= 0) continue;
+    auto it = last_mark_.find(asset);
+    const core::Price mark = (it != last_mark_.end()) ? it->second : h.avg_entry;
+    const core::Money u = calc_pnl(h.side, h.avg_entry, mark, h.qty);
+    total_upnl += u;
+
+    account::Position p;
+    p.id = core::PositionId{"sim_pos_" + asset};
+    p.asset = {asset};
+    p.side = h.side;
+    p.quantity = h.qty;
+    p.entry_price = h.avg_entry;
+    p.mark_price = mark;
+    p.unrealized_pnl = u;
+    mirror_.upsert_position(std::move(p));
+  }
+  const core::Money eq = balance_ + total_upnl;
+  if (eq > hwm_) hwm_ = eq;
+  const core::Money dd = hwm_ - eq;
+  if (dd > max_drawdown_) max_drawdown_ = dd;
+  mirror_.apply_account_update(balance_, total_upnl, 0, 0, hwm_);
+}
+
+void ExchangeSimulator::sync_position_mirror_(const std::string& asset,
+                                              const Holding& h,
+                                              core::Price mark,
+                                              core::Money realized_pnl,
+                                              PositionStatusV1 status) {
+  const std::string pos_id = "sim_pos_" + asset;
+  const core::Money u = h.qty > 0 ? calc_pnl(h.side, h.avg_entry, mark, h.qty) : 0;
+  if (h.qty <= 0) {
+    mirror_.erase_position(core::PositionId{pos_id});
+  } else {
+    account::Position p;
+    p.id = core::PositionId{pos_id};
+    p.asset = {asset};
+    p.side = h.side;
+    p.quantity = h.qty;
+    p.entry_price = h.avg_entry;
+    p.mark_price = mark;
+    p.unrealized_pnl = u;
+    p.realized_pnl = realized_pnl;
+    mirror_.upsert_position(std::move(p));
+  }
+
+  PositionUpdateV1 pu;
+  pu.position_id = pos_id;
+  pu.asset_base = asset;
+  pu.position_side = h.side == core::PositionSide::Long ? "long" : "short";
+  pu.quantity_nano = h.qty;
+  pu.entry_price_micro = h.avg_entry;
+  pu.mark_price_micro = mark;
+  pu.unrealized_pnl_micro = u;
+  pu.realized_pnl_micro = realized_pnl;
+  pu.status = status;
+  pu.at_ns = clock_.now_ns();
+  bus_.publish(std::move(pu));
+}
+
+void ExchangeSimulator::check_brackets_(const std::string& asset, core::Price mark) {
+  if (!cfg_.honor_brackets) return;
+  auto it = holdings_.find(asset);
+  if (it == holdings_.end() || it->second.qty <= 0) return;
+  const Holding& h = it->second;
+  const bool is_long = (h.side == core::PositionSide::Long);
+
+  // Conservative evaluation order: check stop-loss before take-profit.
+  const bool hit_stop = h.stop.has_value() && *h.stop > 0 &&
+                        (is_long ? mark <= *h.stop : mark >= *h.stop);
+  const bool hit_tp = !hit_stop && h.tp.has_value() && *h.tp > 0 &&
+                      (is_long ? mark >= *h.tp : mark <= *h.tp);
+  if (!hit_stop && !hit_tp) return;
+
+  if (hit_stop) ++stops_hit_;
+  if (hit_tp) ++tps_hit_;
+  apply_close_fill_(asset, h.qty, mark,
+                    hit_stop ? PositionStatusV1::StopLossHit
+                             : PositionStatusV1::TakeProfitHit);
+}
 
 void ExchangeSimulator::tick(const TickV1& t) {
   std::lock_guard<std::mutex> g(mu_);
   last_mark_[t.base] = t.mark_micro;
 
-  // Release any pending fills whose timer has elapsed.
-  release_due_fills_();
-
-  // Mark-to-market all holdings.
-  core::Money total_upnl = 0;
-  for (auto& [asset, h] : holdings_) {
-    auto it = last_mark_.find(asset);
-    if (it == last_mark_.end() || h.qty == 0) continue;
-    const core::Money current_value = core::notional(it->second, h.qty);
-    total_upnl += current_value - h.entry_cost;
+  if (!pending_.empty()) release_due_fills_();
+  if (cfg_.honor_brackets && !holdings_.empty()) {
+    check_brackets_(t.base, t.mark_micro);
   }
-  mirror_.apply_account_update(balance_, total_upnl, 0, 0, hwm_);
-  const core::Money eq = balance_ + total_upnl;
-  if (eq > hwm_) {
-    hwm_ = eq;
-    mirror_.apply_account_update(balance_, total_upnl, 0, 0, hwm_);
+  if (!holdings_.empty()) {
+    recompute_and_sync_mirror_();
   }
 
-  // Snapshot publishing: respect drop/duplicate/stale knobs.
+  if (!cfg_.publish_snapshots) return;
+
   AccountSnapshotV1 s;
   s.account_id = cfg_.account_id;
   s.source = "sim";
   s.balance_micro = balance_;
-  s.total_unrealized_pnl_micro = total_upnl;
+  s.total_unrealized_pnl_micro = mirror_.total_unrealized_pnl();
   s.high_water_mark_micro = hwm_;
   s.has_balance = s.has_upnl = s.has_hwm = true;
   s.at_ns = t.at_ns;
-  stale_buffer_.push_back(s);
-  while (static_cast<int>(stale_buffer_.size()) >
-         std::max(1, cfg_.stale_snapshot_ticks + 1)) {
-    AccountSnapshotV1 publish = stale_buffer_.front();
+
+  const int max_buf = std::max(1, cfg_.stale_snapshot_ticks + 1);
+  if (max_buf == 1 && cfg_.drop_snapshot_probability <= 0.0 &&
+      cfg_.duplicate_snapshot_probability <= 0.0) {
+    bus_.publish(std::move(s));
+    return;
+  }
+
+  stale_buffer_.push_back(std::move(s));
+  while (static_cast<int>(stale_buffer_.size()) >= max_buf) {
+    AccountSnapshotV1 pub = std::move(stale_buffer_.front());
     stale_buffer_.pop_front();
-    if (rng01_() < cfg_.drop_snapshot_probability) continue;
-    bus_.publish(core::AccountUpdated{
-        .balance = publish.balance_micro,
-        .total_unrealized_pnl = publish.total_unrealized_pnl_micro,
-        .isolated_position_margin = 0,
-        .cross_position_margin = 0,
-        .high_water_mark = publish.high_water_mark_micro,
-        .at_ns = publish.at_ns,
-    });
-    if (rng01_() < cfg_.duplicate_snapshot_probability) {
-      bus_.publish(core::AccountUpdated{
-          .balance = publish.balance_micro,
-          .total_unrealized_pnl = publish.total_unrealized_pnl_micro,
-          .isolated_position_margin = 0,
-          .cross_position_margin = 0,
-          .high_water_mark = publish.high_water_mark_micro,
-          .at_ns = publish.at_ns,
-      });
+    if (cfg_.drop_snapshot_probability > 0.0 &&
+        rng01_() < cfg_.drop_snapshot_probability) {
+      continue;
     }
+    if (cfg_.duplicate_snapshot_probability > 0.0 &&
+        rng01_() < cfg_.duplicate_snapshot_probability) {
+      bus_.publish(pub);
+    }
+    bus_.publish(std::move(pub));
   }
 }
 
 void ExchangeSimulator::release_due_fills_() {
-  std::vector<PendingFill> still_pending;
-  for (auto& p : pending_) {
+  if (pending_.empty()) return;
+  std::size_t write_idx = 0;
+  for (std::size_t i = 0; i < pending_.size(); ++i) {
+    auto& p = pending_[i];
     if (--p.releases_in <= 0) {
       auto it = last_mark_.find(p.cmd.asset_base);
       if (it == last_mark_.end()) {
-        still_pending.push_back(p);
+        if (write_idx != i) pending_[write_idx] = std::move(p);
+        ++write_idx;
         continue;
       }
       const core::Qty fill_qty =
           p.partial ? (p.cmd.quantity_nano / 2) : p.cmd.quantity_nano;
-      apply_fill_(p.cmd, fill_qty, it->second);
+      apply_entry_fill_(p.cmd, fill_qty, it->second);
     } else {
-      still_pending.push_back(p);
+      if (write_idx != i) pending_[write_idx] = std::move(p);
+      ++write_idx;
     }
   }
-  pending_ = std::move(still_pending);
+  pending_.resize(write_idx);
 }
 
-void ExchangeSimulator::apply_fill_(const OrderCommandV1& cmd, core::Qty qty,
-                                    core::Price mark) {
-  const bool is_buy = cmd.entry_side == "buy";
-  const double factor = cfg_.slippage_bps / 10000.0;
-  const core::Price fill_price = is_buy
-                                     ? static_cast<core::Price>(mark * (1.0 + factor))
-                                     : static_cast<core::Price>(mark * (1.0 - factor));
+ExecutionReportV1 ExchangeSimulator::apply_entry_fill_(
+    const OrderCommandV1& cmd, core::Qty qty, core::Price mark) {
+  const bool is_buy = (cmd.entry_side == "buy");
+  const auto side = is_buy ? core::PositionSide::Long : core::PositionSide::Short;
+  const core::Price fill_price = apply_slip(mark, is_buy, cfg_.slippage_bps);
   const core::Money notional = core::notional(fill_price, qty);
-  const core::Money fee = (notional * cfg_.taker_fee_bps) / 10000;
+  const core::Money fee = fee_for(notional, cfg_.taker_fee_bps);
   balance_ -= fee;
+
   auto& h = holdings_[cmd.asset_base];
-  h.entry_cost += notional;
-  h.qty += qty;
-  h.avg_entry = h.qty > 0
-                    ? static_cast<core::Price>(h.entry_cost * core::kNanoPerUnit / h.qty)
-                    : 0;
+  PositionStatusV1 pos_status = PositionStatusV1::Opened;
+  core::Money realized = 0;
+
+  if (h.qty == 0) {
+    h.side = side;
+    h.qty = qty;
+    h.avg_entry = fill_price;
+    h.stop = cmd.stop_trigger_price_micro;
+    h.tp = cmd.tp_price_micro;
+  } else if (h.side == side) {
+    const core::Money prev_notional = core::notional(h.avg_entry, h.qty);
+    h.qty += qty;
+    h.avg_entry = static_cast<core::Price>(
+        (static_cast<__int128>(prev_notional + notional) * core::kNanoPerUnit) / h.qty);
+    if (cmd.stop_trigger_price_micro) h.stop = cmd.stop_trigger_price_micro;
+    if (cmd.tp_price_micro) h.tp = cmd.tp_price_micro;
+    pos_status = PositionStatusV1::Updated;
+  } else {
+    // Reducing or flipping an opposite-side position.
+    const core::Qty closed = std::min(h.qty, qty);
+    realized = calc_pnl(h.side, h.avg_entry, fill_price, closed);
+    balance_ += realized;
+    ++closes_emitted_;
+    if (realized > 0) ++wins_emitted_;
+    const core::Qty rem = qty - closed;
+    h.qty -= closed;
+    if (h.qty == 0 && rem > 0) {
+      h.side = side;
+      h.qty = rem;
+      h.avg_entry = fill_price;
+      h.stop = cmd.stop_trigger_price_micro;
+      h.tp = cmd.tp_price_micro;
+      pos_status = PositionStatusV1::Opened;
+    } else if (h.qty == 0) {
+      h.avg_entry = 0;
+      h.stop.reset();
+      h.tp.reset();
+      pos_status = PositionStatusV1::Closed;
+    } else {
+      pos_status = PositionStatusV1::Updated;
+    }
+  }
 
   FillV1 f;
   f.trade_id = "sim_trade_" + std::to_string(fills_emitted_++);
@@ -144,53 +284,88 @@ void ExchangeSimulator::apply_fill_(const OrderCommandV1& cmd, core::Qty qty,
   f.fee_micro = fee;
   f.slippage_micro = is_buy ? (fill_price - mark) : (mark - fill_price);
   f.at_ns = clock_.now_ns();
-  bus_.publish(core::Fill{
-      .trade_id = f.trade_id,
-      .order_id = core::OrderId{f.order_id},
-      .position_id = core::PositionId{f.position_id},
-      .asset = {f.asset_base},
-      .side = is_buy ? core::Side::Buy : core::Side::Sell,
-      .quantity = qty,
-      .price = fill_price,
-      .mark_price_at_order = mark,
-      .fee = fee,
-      .slippage = f.slippage_micro,
-      .at_ns = f.at_ns,
-  });
-  publish_position_update_(cmd.asset_base);
+  bus_.publish(std::move(f));
+
+  sync_position_mirror_(cmd.asset_base, h, mark, realized, pos_status);
+  recompute_and_sync_mirror_();
+
+  ExecutionReportV1 r;
+  r.command_uuid = cmd.command_uuid;
+  r.intent_uuid = cmd.intent_uuid;
+  r.status = (qty < cmd.quantity_nano) ? ExecutionStatusV1::PartiallyFilled
+                                       : ExecutionStatusV1::Filled;
+  r.filled_quantity_nano = qty;
+  r.average_fill_price_micro = fill_price;
+  r.fee_micro = fee;
+  r.at_ns = clock_.now_ns();
+  return r;
+}
+
+ExecutionReportV1 ExchangeSimulator::apply_close_fill_(
+    const std::string& asset, core::Qty req_qty, core::Price mark,
+    PositionStatusV1 status) {
+  ExecutionReportV1 r;
+  r.at_ns = clock_.now_ns();
+  auto it = holdings_.find(asset);
+  if (it == holdings_.end() || it->second.qty <= 0) {
+    r.status = ExecutionStatusV1::Cancelled;
+    r.detail = "already_flat";
+    return r;
+  }
+
+  auto& h = it->second;
+  const core::Qty close_qty = std::min(req_qty, h.qty);
+  const bool exit_is_buy = (h.side == core::PositionSide::Short);
+  const core::Price fill_price = apply_slip(mark, exit_is_buy, cfg_.slippage_bps);
+  const core::Money exit_notional = core::notional(fill_price, close_qty);
+  const core::Money fee = fee_for(exit_notional, cfg_.taker_fee_bps);
+  const core::Money realized = calc_pnl(h.side, h.avg_entry, fill_price, close_qty);
+
+  balance_ += realized - fee;
+  h.qty -= close_qty;
+  ++closes_emitted_;
+  if (realized > 0) ++wins_emitted_;
+
+  if (h.qty == 0) {
+    h.avg_entry = 0;
+    h.stop.reset();
+    h.tp.reset();
+  }
+
+  FillV1 f;
+  f.trade_id = "sim_trade_" + std::to_string(fills_emitted_++);
+  f.position_id = "sim_pos_" + asset;
+  f.asset_base = asset;
+  f.side = exit_is_buy ? "buy" : "sell";
+  f.quantity_nano = close_qty;
+  f.price_micro = fill_price;
+  f.mark_price_at_order_micro = mark;
+  f.fee_micro = fee;
+  f.slippage_micro = exit_is_buy ? (fill_price - mark) : (mark - fill_price);
+  f.at_ns = r.at_ns;
+  bus_.publish(std::move(f));
+
+  sync_position_mirror_(asset, h, mark, realized,
+                        h.qty == 0 ? status : PositionStatusV1::Updated);
+  recompute_and_sync_mirror_();
+
+  r.status = ExecutionStatusV1::Filled;
+  r.filled_quantity_nano = close_qty;
+  r.average_fill_price_micro = fill_price;
+  r.fee_micro = fee;
+  return r;
 }
 
 void ExchangeSimulator::publish_account_snapshot_(const char* source) {
-  bus_.publish(core::AccountUpdated{
-      .balance = balance_,
-      .total_unrealized_pnl = mirror_.total_unrealized_pnl(),
-      .isolated_position_margin = 0,
-      .cross_position_margin = 0,
-      .high_water_mark = hwm_,
-      .at_ns = clock_.now_ns(),
-  });
-  (void)source;
-}
-
-void ExchangeSimulator::publish_position_update_(const std::string& asset) {
-  auto it = holdings_.find(asset);
-  if (it == holdings_.end()) return;
-  const auto& h = it->second;
-  bus_.publish(core::PositionUpdate{
-      .position_id = core::PositionId{"sim_pos_" + asset},
-      .asset = {asset},
-      .side = core::PositionSide::Long,
-      .quantity = h.qty,
-      .entry_price = h.avg_entry,
-      .mark_price = last_mark_[asset],
-      .unrealized_pnl =
-          core::notional(last_mark_[asset], h.qty) - h.entry_cost,
-      .realized_pnl = 0,
-      .margin_used = 0,
-      .status = h.qty == 0 ? core::PositionUpdate::Status::Closed
-                            : core::PositionUpdate::Status::Updated,
-      .at_ns = clock_.now_ns(),
-  });
+  AccountSnapshotV1 s;
+  s.account_id = cfg_.account_id;
+  s.source = source;
+  s.balance_micro = balance_;
+  s.total_unrealized_pnl_micro = mirror_.total_unrealized_pnl();
+  s.high_water_mark_micro = hwm_;
+  s.has_balance = s.has_upnl = s.has_hwm = true;
+  s.at_ns = clock_.now_ns();
+  bus_.publish(std::move(s));
 }
 
 ExecutionReportV1 ExchangeSimulator::place(const OrderCommandV1& cmd) {
@@ -200,25 +375,34 @@ ExecutionReportV1 ExchangeSimulator::place(const OrderCommandV1& cmd) {
   r.intent_uuid = cmd.intent_uuid;
   r.at_ns = clock_.now_ns();
 
-  if (rng01_() < cfg_.rate_limit_probability) {
+  if (cfg_.rate_limit_probability > 0.0 && rng01_() < cfg_.rate_limit_probability) {
     r.status = ExecutionStatusV1::NetworkError;
     r.detail = "sim_429";
     ++rejections_emitted_;
     return r;
   }
-  if (rng01_() < cfg_.rejection_probability) {
+  if (cfg_.rejection_probability > 0.0 && rng01_() < cfg_.rejection_probability) {
     r.status = ExecutionStatusV1::RejectedNotLive;
     r.detail = "sim_rejected";
     ++rejections_emitted_;
     return r;
   }
-  if (rng01_() < cfg_.fill_skip_probability) {
+  if (cfg_.fill_skip_probability > 0.0 && rng01_() < cfg_.fill_skip_probability) {
     r.status = ExecutionStatusV1::Accepted;
     r.detail = "sim_skipped_fill";
     return r;
   }
 
-  const bool partial = rng01_() < cfg_.partial_fill_probability;
+  const bool partial =
+      cfg_.partial_fill_probability > 0.0 && rng01_() < cfg_.partial_fill_probability;
+  if (cfg_.fill_latency_ticks <= 0) {
+    auto it = last_mark_.find(cmd.asset_base);
+    if (it != last_mark_.end()) {
+      const core::Qty fill_qty = partial ? (cmd.quantity_nano / 2) : cmd.quantity_nano;
+      return apply_entry_fill_(cmd, fill_qty, it->second);
+    }
+  }
+
   pending_.push_back({cmd, std::max(1, cfg_.fill_latency_ticks), partial});
   r.status = ExecutionStatusV1::Accepted;
   return r;
@@ -235,36 +419,39 @@ ExecutionReportV1 ExchangeSimulator::cancel_all() {
 }
 
 ExecutionReportV1 ExchangeSimulator::close(const std::string& asset_base,
-                                           const std::string& position_side,
+                                           const std::string& /*position_side*/,
                                            core::Qty quantity_nano) {
   std::lock_guard<std::mutex> g(mu_);
-  ExecutionReportV1 r;
-  r.at_ns = clock_.now_ns();
   auto it = last_mark_.find(asset_base);
   if (it == last_mark_.end()) {
+    // If no tick mark arrived yet, fall back to position entry price if present.
+    auto hit = holdings_.find(asset_base);
+    if (hit != holdings_.end() && hit->second.avg_entry > 0) {
+      return apply_close_fill_(asset_base, quantity_nano, hit->second.avg_entry,
+                               PositionStatusV1::Closed);
+    }
+    ExecutionReportV1 r;
     r.status = ExecutionStatusV1::NetworkError;
     r.detail = "no mark";
+    r.at_ns = clock_.now_ns();
     return r;
   }
-  auto& h = holdings_[asset_base];
-  const core::Qty close_qty = std::min(quantity_nano, h.qty);
-  const core::Money current_value = core::notional(it->second, close_qty);
-  const core::Money realized =
-      current_value -
-      (h.entry_cost * close_qty / std::max<core::Qty>(h.qty, 1));
-  balance_ += current_value;
-  const core::Money fee = (current_value * cfg_.taker_fee_bps) / 10000;
-  balance_ -= fee;
-  h.qty -= close_qty;
-  h.entry_cost -= h.entry_cost * close_qty / std::max<core::Qty>(h.qty + close_qty, 1);
-  (void)position_side;
-  (void)realized;
-  r.status = ExecutionStatusV1::Filled;
-  r.filled_quantity_nano = close_qty;
-  r.average_fill_price_micro = it->second;
-  r.fee_micro = fee;
-  publish_position_update_(asset_base);
-  return r;
+  return apply_close_fill_(asset_base, quantity_nano, it->second,
+                           PositionStatusV1::Closed);
+}
+
+void ExchangeSimulator::close_all_at_mark() {
+  std::lock_guard<std::mutex> g(mu_);
+  std::vector<std::pair<std::string, core::Qty>> open;
+  for (const auto& [asset, h] : holdings_) {
+    if (h.qty > 0) open.emplace_back(asset, h.qty);
+  }
+  for (const auto& [asset, qty] : open) {
+    auto it = last_mark_.find(asset);
+    const core::Price px =
+        (it != last_mark_.end()) ? it->second : holdings_[asset].avg_entry;
+    apply_close_fill_(asset, qty, px, PositionStatusV1::Closed);
+  }
 }
 
 }  // namespace propr::sim

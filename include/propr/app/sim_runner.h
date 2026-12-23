@@ -1,31 +1,73 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string>
+#include <vector>
 
 #include "propr/config/config.h"
+#include "propr/core/types.h"
+#include "propr/schemas/v1.h"
 
 namespace propr::app {
 
-// Offline simulator session: drives the full risk pipeline (strategy plugin ->
-// RiskEngine signed commands -> OrderManager -> SimExecutor -> ExchangeSimulator)
-// over synthetic seeded price data. No REST, no WS, no API key. This is the
-// runtime twin of the simulator drills; use it to watch a strategy live under
-// the real risk envelope before any paper/live deployment.
+// Unified offline engine session: drives the full pipeline
+// (Strategy -> RiskEngine signed OrderCommandV1 -> OrderManager HMAC/TTL/Journal ->
+// ExchangeSimulator with brackets + fees + slippage) over either synthetic ticks
+// or historical CSV tick series.
 class SimRunner {
  public:
   struct Config {
     int ticks{2000};
     std::uint64_t seed{42};
-    std::string strategy_path;  // empty = first enabled entry from RuntimeConfig
+    std::string strategy_name;  // empty = first enabled entry in RuntimeConfig
     std::string params_path;
+    std::string journal_path{":memory:"};
+    int taker_fee_bps{8};
+    int slippage_bps{5};
+    bool close_at_end{false};
+  };
+
+  struct Summary {
+    std::string strategy;
+    std::size_t ticks{0};
+    std::size_t intents_emitted{0};
+    std::size_t intents_approved{0};
+    std::size_t intents_rejected{0};
+    int fills{0};
+    int rejections{0};
+    int closes{0};
+    int wins{0};
+    int stops_hit{0};
+    int tps_hit{0};
+    int daily_resets{0};
+    std::string final_state;
+    bool kill_switch_tripped{false};
+    std::string kill_reason;
+    core::Money initial_equity_micro{0};
+    core::Money final_balance_micro{0};
+    core::Money final_equity_micro{0};
+    core::Money low_equity_micro{0};
+    core::Money high_water_mark_micro{0};
+    core::Money max_drawdown_micro{0};
   };
 
   SimRunner(config::RuntimeConfig cfg, Config rc);
-  ~SimRunner();
 
-  // Blocking. Returns process exit code.
+  // Run synthetic seeded session and print summary. Returns 0 on survival, 1 on trip/error.
   int run();
+
+  // Execute over an explicit tick sequence and return structured metrics.
+  Summary run_ticks(std::span<const schemas::v1::TickV1> ticks, bool* ok_out = nullptr);
+
+  // Generate a deterministic synthetic tick series.
+  static std::vector<schemas::v1::TickV1> make_synthetic_ticks(
+      int ticks, std::uint64_t seed, core::Nanos step_ns = 30LL * 1'000'000'000LL);
+
+  // Write deterministic synthetic CSV (ts_ns,base,mark_price).
+  static bool write_sample_csv(long long ticks, std::uint64_t seed,
+                               const std::string& out_path);
 
  private:
   config::RuntimeConfig cfg_;

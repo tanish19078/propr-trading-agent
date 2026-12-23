@@ -1,52 +1,41 @@
 #pragma once
 
+#include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include "propr/schemas/v1.h"
 #include "propr/strategy/market_snapshot.h"
 
 namespace propr::strategy {
 
-// Plugin ABI. Every strategy compiles to a shared library exposing
-// `create_strategy` / `destroy_strategy`. Strategies emit schemas::v1::IntentV1
-// values; the RiskEngine decides; the OrderManager executes. Strategies have no
-// path to the network, no path to the journal, no path to the SDK.
+// Strategy interface. Built-in strategies compile directly into propr_core so calls
+// benefit from LTO/inlining with zero dlopen/DLL overhead. Strategies emit IntentV1
+// values only — never orders.
 class Strategy {
  public:
   virtual ~Strategy() = default;
 
-  // Stable short string for journals; matches strategies.yaml.
   virtual const char* name() const = 0;
-
-  // Called once after construction. Returns false to abort plugin load.
   virtual bool on_init(const std::string& params_path) = 0;
-
-  // Called on every tick. The MarketSnapshot is read-only.
   virtual std::optional<schemas::v1::IntentV1> on_market(const MarketSnapshot& snap) = 0;
-
-  // Called when one of this strategy's orders fills.
-  virtual void on_fill(const schemas::v1::FillV1& fill) = 0;
-
-  // Called when one of this strategy's positions updates / closes.
-  virtual void on_position(const schemas::v1::PositionUpdateV1& pos) = 0;
-
-  // Called once before the plugin is unloaded.
-  virtual void on_shutdown() = 0;
+  virtual void on_fill(const schemas::v1::FillV1& /*fill*/) {}
+  virtual void on_position(const schemas::v1::PositionUpdateV1& /*pos*/) {}
+  virtual void on_shutdown() {}
 };
 
+// Built-in strategy factories.
+std::unique_ptr<Strategy> make_range_mr();
+std::unique_ptr<Strategy> make_momentum();
+std::unique_ptr<Strategy> make_donchian();
+std::unique_ptr<Strategy> make_ma_cross();
+
+// Create and initialize a built-in strategy by name ("range_mr", "momentum",
+// "donchian" / "donchian_breakout", "ma_cross") or legacy plugin path
+// (e.g. "build/strategies/range_mr/range_mr.so"). Returns nullptr on unknown name
+// or failed on_init(params_path).
+std::unique_ptr<Strategy> load_strategy(std::string_view name_or_path,
+                                        const std::string& params_path);
+
 }  // namespace propr::strategy
-
-// Plugin factories must survive -fvisibility=hidden: without this annotation
-// the symbols stay hidden on ELF platforms and dlsym("create_strategy")
-// returns null while the exact same plugin loads fine on Windows.
-#if defined(_WIN32)
-#define PROPR_PLUGIN_API
-#elif defined(__GNUC__) || defined(__clang__)
-#define PROPR_PLUGIN_API __attribute__((visibility("default")))
-#else
-#define PROPR_PLUGIN_API
-#endif
-
-extern "C" PROPR_PLUGIN_API propr::strategy::Strategy* create_strategy();
-extern "C" PROPR_PLUGIN_API void destroy_strategy(propr::strategy::Strategy*);

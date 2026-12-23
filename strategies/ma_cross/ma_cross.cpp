@@ -1,48 +1,34 @@
-// ma_cross - the simplest trend filter: fast/slow SMA crossover.
-//
-// Rules:
-//   - Compute a fast and a slow simple moving average each tick.
-//   - Enter LONG on a golden cross (fast crosses ABOVE slow this tick).
-//   - Enter SHORT on a death cross (fast crosses BELOW slow this tick).
-//   - We act only on the crossing EVENT, not on the persistent state, so we don't
-//     re-enter every tick the relationship holds.
-//   - Stop is `stop_bps` below/above entry; take-profit at `tp_to_stop_x` times the
-//     stop distance. One position at a time, cooldown between entries.
-//
-// This is the baseline trend strategy: no breakout confirm, no vol gate. It exists
-// to show how much the extra machinery in momentum/donchian actually buys.
+// ma_cross - fast/slow SMA crossover baseline strategy.
 
 #include <yaml-cpp/yaml.h>
 
 #include <algorithm>
-#include <cmath>
 #include <cstdint>
-#include <deque>
+#include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include "propr/strategy/strategy.h"
 
-using propr::core::Price;
-using propr::core::Qty;
-using propr::schemas::v1::IntentKindV1;
-using propr::schemas::v1::IntentV1;
-using propr::strategy::MarketSnapshot;
-using propr::strategy::Strategy;
+namespace propr::strategy {
 
 namespace {
+
+using core::Price;
+using core::Qty;
+using schemas::v1::IntentKindV1;
+using schemas::v1::IntentV1;
 
 struct Params {
   std::string asset_base{"BTC"};
   int fast_ma{50};
   int slow_ma{200};
-  int stop_bps{50};        // stop distance as bps of entry price (50 = 0.50%)
-  int tp_to_stop_x{150};   // take-profit as a multiple of stop distance (150 = 1.5R)
-  Qty quantity_nano{100000};
+  int stop_bps{50};
+  int tp_to_stop_x{150};
+  Qty quantity_nano{1'000'000};
   int cooldown_ticks{30};
 };
-
-double bps(double v) { return v / 10000.0; }
 
 class MaCross final : public Strategy {
  public:
@@ -62,53 +48,48 @@ class MaCross final : public Strategy {
     } catch (const std::exception&) {
       return false;
     }
-    return params_.fast_ma < params_.slow_ma;
+    return params_.fast_ma > 0 && params_.fast_ma < params_.slow_ma;
   }
 
   std::optional<IntentV1> on_market(const MarketSnapshot& snap) override {
     ++ticks_since_last_entry_;
-    const auto it = snap.by_base.find(params_.asset_base);
+    const auto it = snap.by_base.find(std::string_view{params_.asset_base});
     if (it == snap.by_base.end()) return std::nullopt;
     const auto& q = it->second.recent_marks;
-    if (q.size() < static_cast<std::size_t>(params_.slow_ma)) return std::nullopt;
+    const auto slow_n = static_cast<std::size_t>(params_.slow_ma);
+    if (q.size() < slow_n) return std::nullopt;
 
-    const double fast = mean_last_(q, params_.fast_ma);
-    const double slow = mean_last_(q, params_.slow_ma);
-    const int sign = fast > slow ? 1 : (fast < slow ? -1 : 0);
+    const auto fast_n = static_cast<std::size_t>(params_.fast_ma);
+    std::int64_t fast_sum = 0;
+    for (Price v : q.span_last(fast_n)) fast_sum += v;
+    std::int64_t slow_sum = 0;
+    for (Price v : q.span_last(slow_n)) slow_sum += v;
+
+    // Compare fast_sum / fast_n vs slow_sum / slow_n with exact 128-bit cross-multiply.
+    const __int128 lhs = static_cast<__int128>(fast_sum) * static_cast<__int128>(slow_n);
+    const __int128 rhs = static_cast<__int128>(slow_sum) * static_cast<__int128>(fast_n);
+    const int sign = lhs > rhs ? 1 : (lhs < rhs ? -1 : 0);
 
     const int prev = prev_sign_;
     prev_sign_ = sign;
-    if (prev == 0 || sign == 0 || sign == prev) return std::nullopt;  // no cross
+    if (prev == 0 || sign == 0 || sign == prev) return std::nullopt;
     if (ticks_since_last_entry_ < params_.cooldown_ticks) return std::nullopt;
 
-    const double mark = static_cast<double>(it->second.mark);
     ticks_since_last_entry_ = 0;
-    return make_intent_(snap.at_ns, /*long=*/sign > 0, mark);
+    return make_intent_(snap.at_ns, sign > 0, static_cast<double>(it->second.mark));
   }
-
-  void on_fill(const propr::schemas::v1::FillV1&) override {}
-  void on_position(const propr::schemas::v1::PositionUpdateV1&) override {}
-  void on_shutdown() override {}
 
  private:
-  static double mean_last_(const std::deque<Price>& q, int n) {
-    double sum = 0;
-    const std::size_t start = q.size() - static_cast<std::size_t>(n);
-    for (std::size_t i = start; i < q.size(); ++i) sum += static_cast<double>(q[i]);
-    return sum / static_cast<double>(n);
-  }
-
-  IntentV1 make_intent_(propr::core::Nanos at_ns, bool is_long, double mark) const {
+  IntentV1 make_intent_(core::Nanos at_ns, bool is_long, double mark) const {
     IntentV1 i;
-    i.intent_uuid = "";
     i.strategy_name = name();
     i.kind = is_long ? IntentKindV1::OpenLong : IntentKindV1::OpenShort;
     i.asset_base = params_.asset_base;
     i.quantity_nano = params_.quantity_nano;
     i.suggested_entry_price_micro = static_cast<Price>(mark);
 
-    const double stop_dist = mark * bps(params_.stop_bps);
-    const double tp_dist = stop_dist * (params_.tp_to_stop_x / 100.0);
+    const double stop_dist = mark * (params_.stop_bps * 0.0001);
+    const double tp_dist = stop_dist * (params_.tp_to_stop_x * 0.01);
     const double stop = is_long ? mark - stop_dist : mark + stop_dist;
     const double tp = is_long ? mark + tp_dist : mark - tp_dist;
     i.stop_loss_price_micro = static_cast<Price>(std::max(stop, 1.0));
@@ -124,5 +105,6 @@ class MaCross final : public Strategy {
 
 }  // namespace
 
-extern "C" Strategy* create_strategy() { return new MaCross(); }
-extern "C" void destroy_strategy(Strategy* s) { delete s; }
+std::unique_ptr<Strategy> make_ma_cross() { return std::make_unique<MaCross>(); }
+
+}  // namespace propr::strategy

@@ -1,35 +1,27 @@
-// momentum - trend following with a breakout trigger and a volatility-scaled stop.
-//
-// Rules:
-//   - Maintain a fast and slow simple moving average over recent marks.
-//   - LONG when the fast MA is above the slow MA AND price breaks above the
-//     highest mark of the last `breakout_window` ticks (Donchian-style confirm).
-//   - SHORT symmetrically: fast < slow AND price breaks the recent low.
-//   - Stop is `atr_stop_x` ATRs away from entry; take-profit at
-//     `tp_to_stop_x` times the stop distance (a fixed reward:risk).
-//   - Gate: skip entries when realised vol is below `min_vol_bps` (no trend to
-//     ride in dead-flat tape) — the mirror image of range_mr's high-vol veto.
-//   - One entry at a time. Cooldown between entries. No averaging, no grids.
+// momentum - trend following with breakout confirm and volatility-scaled stop.
 
 #include <yaml-cpp/yaml.h>
 
 #include <algorithm>
-#include <cmath>
+#include <cstdlib>
 #include <cstdint>
-#include <deque>
+#include <limits>
+#include <memory>
 #include <optional>
+#include <span>
 #include <string>
+#include <string_view>
 
 #include "propr/strategy/strategy.h"
 
-using propr::core::Price;
-using propr::core::Qty;
-using propr::schemas::v1::IntentKindV1;
-using propr::schemas::v1::IntentV1;
-using propr::strategy::MarketSnapshot;
-using propr::strategy::Strategy;
+namespace propr::strategy {
 
 namespace {
+
+using core::Price;
+using core::Qty;
+using schemas::v1::IntentKindV1;
+using schemas::v1::IntentV1;
 
 struct Params {
   std::string asset_base{"BTC"};
@@ -37,10 +29,10 @@ struct Params {
   int slow_ma{200};
   int breakout_window{100};
   int atr_window{100};
-  int atr_stop_x{200};       // basis points (100 = 1.0 ATR)
-  int tp_to_stop_x{150};     // reward:risk in bps (150 = 1.5R)
-  int min_vol_bps{8};        // skip if realised vol below this
-  Qty quantity_nano{100000};
+  int atr_stop_x{200};    // 100 = 1.0 ATR
+  int tp_to_stop_x{150};  // 150 = 1.5R
+  int min_vol_bps{8};
+  Qty quantity_nano{1'000'000};
   int cooldown_ticks{30};
 };
 
@@ -65,81 +57,74 @@ class Momentum final : public Strategy {
     } catch (const std::exception&) {
       return false;
     }
-    if (params_.fast_ma >= params_.slow_ma) return false;  // misconfigured
-    return true;
+    return params_.fast_ma > 0 && params_.fast_ma < params_.slow_ma &&
+           params_.breakout_window > 0 && params_.atr_window > 0;
   }
 
   std::optional<IntentV1> on_market(const MarketSnapshot& snap) override {
     ++ticks_since_last_entry_;
-    const auto it = snap.by_base.find(params_.asset_base);
+    const auto it = snap.by_base.find(std::string_view{params_.asset_base});
     if (it == snap.by_base.end()) return std::nullopt;
     const auto& q = it->second.recent_marks;
-    const std::size_t need = static_cast<std::size_t>(
+    const auto need = static_cast<std::size_t>(
         std::max({params_.slow_ma, params_.breakout_window, params_.atr_window}));
     if (q.size() < need + 1) return std::nullopt;
 
-    const double fast = mean_last_(q, params_.fast_ma);
-    const double slow = mean_last_(q, params_.slow_ma);
-    const double atr = atr_last_(q, params_.atr_window);
-    const double mark = static_cast<double>(it->second.mark);
-
-    // Realised-vol floor: ATR as bps of price. No trend worth chasing below it.
+    const Price mark_i = it->second.mark;
+    const double mark = static_cast<double>(mark_i);
+    const double atr = atr_last_(q, static_cast<std::size_t>(params_.atr_window));
     const double vol_bps = (atr / std::max(mark, 1.0)) * 10000.0;
     if (vol_bps < params_.min_vol_bps) return std::nullopt;
-
     if (ticks_since_last_entry_ < params_.cooldown_ticks) return std::nullopt;
 
-    // Breakout confirm over the window EXCLUDING the current mark.
-    double hi = 0.0, lo = 1e300;
-    const std::size_t w = static_cast<std::size_t>(params_.breakout_window);
-    for (std::size_t i = q.size() - 1 - w; i < q.size() - 1; ++i) {
-      const double v = static_cast<double>(q[i]);
+    const double fast = mean_last_(q, static_cast<std::size_t>(params_.fast_ma));
+    const double slow = mean_last_(q, static_cast<std::size_t>(params_.slow_ma));
+
+    const auto bw = static_cast<std::size_t>(params_.breakout_window);
+    const auto prior = q.span_last(bw + 1).first(bw);
+    Price hi = 0;
+    Price lo = std::numeric_limits<Price>::max();
+    for (Price v : prior) {
       hi = std::max(hi, v);
       lo = std::min(lo, v);
     }
 
-    const bool long_ok = fast > slow && mark > hi;
-    const bool short_ok = fast < slow && mark < lo;
+    const bool long_ok = fast > slow && mark_i > hi;
+    const bool short_ok = fast < slow && mark_i < lo;
     if (!long_ok && !short_ok) return std::nullopt;
 
     ticks_since_last_entry_ = 0;
     return make_intent_(snap.at_ns, long_ok, mark, atr);
   }
 
-  void on_fill(const propr::schemas::v1::FillV1&) override {}
-  void on_position(const propr::schemas::v1::PositionUpdateV1&) override {}
-  void on_shutdown() override {}
-
  private:
-  static double mean_last_(const std::deque<Price>& q, int n) {
-    double sum = 0;
-    const std::size_t start = q.size() - static_cast<std::size_t>(n);
-    for (std::size_t i = start; i < q.size(); ++i) sum += static_cast<double>(q[i]);
-    return sum / static_cast<double>(n);
+  static double mean_last_(const PriceRing& q, std::size_t n) noexcept {
+    std::int64_t sum = 0;
+    for (Price v : q.span_last(n)) sum += v;
+    return static_cast<double>(sum) / static_cast<double>(n);
   }
 
-  // ATR proxy from a mark-only series: mean absolute tick-to-tick change.
-  static double atr_last_(const std::deque<Price>& q, int n) {
-    double sum = 0;
-    const std::size_t start = q.size() - static_cast<std::size_t>(n);
-    for (std::size_t i = start; i < q.size(); ++i) {
-      sum += std::fabs(static_cast<double>(q[i]) - static_cast<double>(q[i - 1]));
+  static double atr_last_(const PriceRing& q, std::size_t n) noexcept {
+    const auto s = q.span_last(n + 1);
+    std::int64_t sum = 0;
+    for (std::size_t i = 1; i <= n; ++i) {
+      const Price diff = s[i] - s[i - 1];
+      sum += diff >= 0 ? diff : -diff;
     }
-    return sum / static_cast<double>(n);
+    return static_cast<double>(sum) / static_cast<double>(n);
   }
 
-  IntentV1 make_intent_(propr::core::Nanos at_ns, bool is_long, double mark,
+  IntentV1 make_intent_(core::Nanos at_ns, bool is_long, double mark,
                         double atr) const {
     IntentV1 i;
-    i.intent_uuid = "";  // app/RiskEngine assigns when it journals
     i.strategy_name = name();
     i.kind = is_long ? IntentKindV1::OpenLong : IntentKindV1::OpenShort;
     i.asset_base = params_.asset_base;
     i.quantity_nano = params_.quantity_nano;
     i.suggested_entry_price_micro = static_cast<Price>(mark);
 
-    const double stop_dist = atr * (params_.atr_stop_x / 100.0);
-    const double tp_dist = stop_dist * (params_.tp_to_stop_x / 100.0);
+    const double stop_dist = atr * (params_.atr_stop_x * 0.01);
+    const double tp_dist = stop_dist * (params_.tp_to_stop_x * 0.01);
     const double stop = is_long ? mark - stop_dist : mark + stop_dist;
     const double tp = is_long ? mark + tp_dist : mark - tp_dist;
     i.stop_loss_price_micro = static_cast<Price>(std::max(stop, 1.0));
@@ -154,5 +139,6 @@ class Momentum final : public Strategy {
 
 }  // namespace
 
-extern "C" Strategy* create_strategy() { return new Momentum(); }
-extern "C" void destroy_strategy(Strategy* s) { delete s; }
+std::unique_ptr<Strategy> make_momentum() { return std::make_unique<Momentum>(); }
+
+}  // namespace propr::strategy

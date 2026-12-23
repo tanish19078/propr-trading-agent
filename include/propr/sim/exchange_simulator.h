@@ -1,8 +1,9 @@
 #pragma once
 
+#include <cstdint>
 #include <deque>
 #include <mutex>
-#include <random>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -10,25 +11,11 @@
 #include "propr/account/account.h"
 #include "propr/core/clock.h"
 #include "propr/core/event_bus.h"
+#include "propr/exec/order_executor.h"
 #include "propr/schemas/v1.h"
 
 namespace propr::sim {
 
-// Deterministic in-process exchange simulator. Given the same seed and the same
-// sequence of ticks + orders, produces bit-identical outputs. Use it to prove the
-// risk core works under hostile conditions BEFORE plugging in a live API.
-//
-// Knobs (all probability fields are 0.0 .. 1.0):
-//   - rejection_probability : place() returns RejectedNotLive (simulating 5xx)
-//   - rate_limit_probability: place() returns NetworkError ("429 throttled")
-//   - partial_fill_probability : entry fills at 50% of requested qty
-//   - fill_skip_probability : place() silently drops the fill (open order limbo)
-//   - drop_snapshot_probability : do not publish the next AccountSnapshot
-//   - duplicate_snapshot_probability : publish the same snapshot twice
-//   - stale_snapshot_ticks : delay publishing snapshots by N ticks
-//   - fill_latency_ticks : delay fill by N ticks after place()
-//
-// Mark/fee/slippage are applied deterministically by computed adjustments.
 struct SimConfig {
   std::uint64_t seed{42};
   double rejection_probability{0.0};
@@ -43,64 +30,86 @@ struct SimConfig {
   int slippage_bps{5};
   core::Money starting_balance{core::usdc(5000)};
   std::string account_id{"sim_acct_0"};
+  bool honor_brackets{false};     // true for strategy sim/backtest; false for raw risk drills
+  bool publish_snapshots{true};   // false skips per-tick AccountSnapshotV1 EventBus churn
 };
 
-class ExchangeSimulator {
+// Unified deterministic perp simulator (longs + shorts + brackets + fault injection +
+// full Account position mirror). Implements OrderExecutor directly.
+class ExchangeSimulator final : public exec::OrderExecutor {
  public:
   ExchangeSimulator(SimConfig cfg, account::Account& mirror,
                     core::EventBus& bus, core::Clock& clock);
 
-  // Drive the simulator forward by one market tick. Marks every open position,
-  // releases due delayed fills, may publish AccountSnapshotV1 / PositionUpdateV1.
   void tick(const schemas::v1::TickV1& t);
 
-  // OrderExecutor-style entry points. Called by SimExecutor.
-  schemas::v1::ExecutionReportV1 place(const schemas::v1::OrderCommandV1& cmd);
-  schemas::v1::ExecutionReportV1 cancel_all();
+  schemas::v1::ExecutionReportV1 place(const schemas::v1::OrderCommandV1& cmd) override;
+  schemas::v1::ExecutionReportV1 cancel_all() override;
   schemas::v1::ExecutionReportV1 close(const std::string& asset_base,
-                                        const std::string& position_side,
-                                        core::Qty quantity_nano);
+                                       const std::string& position_side,
+                                       core::Qty quantity_nano) override;
 
-  // Telemetry.
+  // Close all open positions at their last known mark price.
+  void close_all_at_mark();
+
   core::Money balance() const;
   core::Money equity() const;
+  core::Money max_drawdown() const;
   int fills_emitted() const { return fills_emitted_; }
   int rejections_emitted() const { return rejections_emitted_; }
+  int closes_emitted() const { return closes_emitted_; }
+  int wins_emitted() const { return wins_emitted_; }
+  int stops_hit() const { return stops_hit_; }
+  int tps_hit() const { return tps_hit_; }
 
  private:
   struct Holding {
+    core::PositionSide side{core::PositionSide::Long};
     core::Qty qty{0};
     core::Price avg_entry{0};
-    core::Money entry_cost{0};
+    std::optional<core::Price> stop;
+    std::optional<core::Price> tp;
   };
 
   struct PendingFill {
     schemas::v1::OrderCommandV1 cmd;
-    int releases_in;
-    bool partial;
+    int releases_in{0};
+    bool partial{false};
   };
 
   void release_due_fills_();
-  void apply_fill_(const schemas::v1::OrderCommandV1& cmd, core::Qty qty,
-                   core::Price mark);
+  void check_brackets_(const std::string& asset, core::Price mark);
+  schemas::v1::ExecutionReportV1 apply_entry_fill_(
+      const schemas::v1::OrderCommandV1& cmd, core::Qty qty, core::Price mark);
+  schemas::v1::ExecutionReportV1 apply_close_fill_(
+      const std::string& asset, core::Qty req_qty, core::Price mark,
+      schemas::v1::PositionStatusV1 status);
+  void recompute_and_sync_mirror_();
+  void sync_position_mirror_(const std::string& asset, const Holding& h,
+                             core::Price mark, core::Money realized_pnl,
+                             schemas::v1::PositionStatusV1 status);
   void publish_account_snapshot_(const char* source);
-  void publish_position_update_(const std::string& asset);
-  double rng01_();
+  double rng01_() noexcept;
 
   SimConfig cfg_;
   account::Account& mirror_;
   core::EventBus& bus_;
   core::Clock& clock_;
 
-  std::mt19937_64 rng_;
+  std::uint64_t rng_state_;
   std::unordered_map<std::string, Holding> holdings_;
   std::unordered_map<std::string, core::Price> last_mark_;
   std::vector<PendingFill> pending_;
   std::deque<schemas::v1::AccountSnapshotV1> stale_buffer_;
   core::Money balance_;
   core::Money hwm_;
+  core::Money max_drawdown_{0};
   int fills_emitted_{0};
   int rejections_emitted_{0};
+  int closes_emitted_{0};
+  int wins_emitted_{0};
+  int stops_hit_{0};
+  int tps_hit_{0};
   mutable std::mutex mu_;
 };
 

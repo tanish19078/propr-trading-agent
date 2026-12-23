@@ -1,26 +1,23 @@
 #pragma once
 
-#include <functional>
+#include <cstddef>
+#include <span>
 #include <string>
 #include <vector>
 
-#include "propr/core/events.h"
+#include "propr/schemas/v1.h"
 
 namespace propr::backtest {
 
-// Reads a CSV with columns: ts_ns,base,mark_price (micro-USDC).
-// Emits MarketTick events for each row in ascending ts order.
 class HistoricalFeeder {
  public:
-  using Callback = std::function<void(const core::MarketTick&)>;
-
   bool load(const std::string& csv_path);
-  void replay(Callback cb) const;
 
-  std::size_t size() const { return ticks_.size(); }
+  std::size_t size() const noexcept { return ticks_.size(); }
+  std::span<const schemas::v1::TickV1> ticks() const noexcept { return ticks_; }
 
  private:
-  std::vector<core::MarketTick> ticks_;
+  std::vector<schemas::v1::TickV1> ticks_;
 };
 
 }  // namespace propr::backtest
