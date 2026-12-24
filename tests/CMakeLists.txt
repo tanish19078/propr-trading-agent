@@ -43,6 +43,16 @@ if(TARGET propr_hyperliquid)
   gtest_discover_tests(test_hyperliquid_ws)
 endif()
 
+if(TARGET propr_control)
+  add_executable(test_control_server unit/test_control_server.cpp ${TEST_FAKES_HEADERS})
+  target_link_libraries(test_control_server PRIVATE propr_control GTest::gtest GTest::gtest_main)
+  if(WIN32)
+    target_link_libraries(test_control_server PRIVATE ws2_32)
+  endif()
+  target_include_directories(test_control_server PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  gtest_discover_tests(test_control_server)
+endif()
+
 add_executable(test_strategy_sim integration/test_strategy_sim.cpp
   integration/sim_harness.h ${TEST_FAKES_HEADERS})
 target_link_libraries(test_strategy_sim PRIVATE propr_core GTest::gtest GTest::gtest_main)
