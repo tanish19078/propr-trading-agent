@@ -119,8 +119,12 @@ if(PROPR_ENABLE_HYPERLIQUID)
           propr_core
         PRIVATE
           CURL::libcurl
+          OpenSSL::SSL
           OpenSSL::Crypto
       )
+      if(WIN32)
+        target_link_libraries(propr_hyperliquid PRIVATE ws2_32 crypt32)
+      endif()
       set(PROPR_HYPERLIQUID_ENABLED ON)
       message(STATUS "Hyperliquid live OrderExecutor enabled (CURL + OpenSSL found)")
     endif()
