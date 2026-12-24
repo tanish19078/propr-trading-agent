@@ -1,10 +1,10 @@
-#include "propr/core/decimal.h"
+#include "quicktrade/core/decimal.h"
 
 #include <cctype>
 #include <charconv>
 #include <limits>
 
-namespace propr::core {
+namespace quicktrade::core {
 
 namespace {
 
@@ -117,4 +117,4 @@ std::string format_money_micro(Money v) { return format_scaled(v, 6); }
 std::string format_price_micro(Price v) { return format_scaled(v, 6); }
 std::string format_qty_nano(Qty v) { return format_scaled(v, 9); }
 
-}  // namespace propr::core
+}  // namespace quicktrade::core

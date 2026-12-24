@@ -1,8 +1,8 @@
-# Reproducible build environment for propr-agent.
+# Reproducible build environment for quicktrade.
 # Ubuntu 24.04 + GCC 13 + CMake + vcpkg manifest mode.
-# Build:  docker build -t propr-agent .
-# Iterate: docker run --rm -it -v "$(pwd):/work" -v propr-vcpkg:/opt/vcpkg/installed \
-#           --env-file .env propr-agent make test
+# Build:  docker build -t quicktrade .
+# Iterate: docker run --rm -it -v "$(pwd):/work" -v quicktrade-vcpkg:/opt/vcpkg/installed \
+#           --env-file .env quicktrade make test
 FROM ubuntu:24.04
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -51,4 +51,4 @@ WORKDIR /work
 ENV CMAKE_TOOLCHAIN_FILE=/opt/vcpkg/scripts/buildsystems/vcpkg.cmake
 
 # Default to a help message so accidental `docker run` doesn't do anything destructive.
-CMD ["bash", "-c", "echo 'Usage: docker run --rm -v $(pwd):/work propr-agent make {build,test,bench,sim,backtest,hl-info}'"]
+CMD ["bash", "-c", "echo 'Usage: docker run --rm -v $(pwd):/work quicktrade make {build,test,bench,sim,backtest,hl-info}'"]

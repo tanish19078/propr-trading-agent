@@ -1,14 +1,14 @@
-#include "propr/venue/hyperliquid_ws_feed.h"
+#include "quicktrade/venue/hyperliquid_ws_feed.h"
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <chrono>
 
-#include "propr/core/decimal.h"
-#include "propr/log/logger.h"
+#include "quicktrade/core/decimal.h"
+#include "quicktrade/log/logger.h"
 
-namespace propr::venue {
+namespace quicktrade::venue {
 
 namespace {
 
@@ -208,7 +208,7 @@ void HyperliquidWsFeed::loop_() {
   while (!stop_.load(std::memory_order_acquire)) {
     auto conn = ws_.connect(url_, 5000);
     if (!conn.has_value()) {
-      PROPR_LOG_WARN("hyperliquid_ws connect failed ({}): {}; retrying in {} ms",
+      QUICKTRADE_LOG_WARN("hyperliquid_ws connect failed ({}): {}; retrying in {} ms",
                      url_, conn.error().message, backoff_ms);
       sleep_interruptible_ms_(backoff_ms);
       backoff_ms = std::min(backoff_ms * 2, max_backoff_ms);
@@ -242,7 +242,7 @@ void HyperliquidWsFeed::loop_() {
         .connected = true,
         .at_ns = clock_.now_ns(),
     });
-    PROPR_LOG_INFO("hyperliquid_ws connected & subscribed ({})", url_);
+    QUICKTRADE_LOG_INFO("hyperliquid_ws connected & subscribed ({})", url_);
 
     core::Nanos last_ping_ns = clock_.now_ns();
 
@@ -250,7 +250,7 @@ void HyperliquidWsFeed::loop_() {
       const core::Nanos now_ns = clock_.now_ns();
       if (now_ns - last_ping_ns >= ping_ns) {
         if (!ws_.send_text(R"({"method":"ping"})").has_value()) {
-          PROPR_LOG_WARN("hyperliquid_ws ping send failed");
+          QUICKTRADE_LOG_WARN("hyperliquid_ws ping send failed");
           break;
         }
         last_ping_ns = now_ns;
@@ -270,7 +270,7 @@ void HyperliquidWsFeed::loop_() {
       } else if (res.status == WsPollResult::Status::Timeout) {
         continue;
       } else {
-        PROPR_LOG_WARN("hyperliquid_ws disconnected: {}", res.error);
+        QUICKTRADE_LOG_WARN("hyperliquid_ws disconnected: {}", res.error);
         break;
       }
     }
@@ -290,4 +290,4 @@ void HyperliquidWsFeed::loop_() {
   }
 }
 
-}  // namespace propr::venue
+}  // namespace quicktrade::venue

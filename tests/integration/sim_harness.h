@@ -11,25 +11,25 @@
 #include <vector>
 
 #include "fakes/fake_clock.h"
-#include "propr/account/account.h"
-#include "propr/account/challenge_rules.h"
-#include "propr/app/state_machine.h"
-#include "propr/core/event_bus.h"
-#include "propr/core/types.h"
-#include "propr/core/ulid.h"
-#include "propr/exec/order_manager.h"
-#include "propr/persist/journal.h"
-#include "propr/risk/kill_switch.h"
-#include "propr/risk/leverage_cap.h"
-#include "propr/risk/rate_limiter.h"
-#include "propr/risk/risk_engine.h"
-#include "propr/risk/sizing_policy.h"
-#include "propr/schemas/v1.h"
-#include "propr/sim/exchange_simulator.h"
-#include "propr/strategy/market_snapshot.h"
-#include "propr/strategy/strategy.h"
+#include "quicktrade/account/account.h"
+#include "quicktrade/account/challenge_rules.h"
+#include "quicktrade/app/state_machine.h"
+#include "quicktrade/core/event_bus.h"
+#include "quicktrade/core/types.h"
+#include "quicktrade/core/ulid.h"
+#include "quicktrade/exec/order_manager.h"
+#include "quicktrade/persist/journal.h"
+#include "quicktrade/risk/kill_switch.h"
+#include "quicktrade/risk/leverage_cap.h"
+#include "quicktrade/risk/rate_limiter.h"
+#include "quicktrade/risk/risk_engine.h"
+#include "quicktrade/risk/sizing_policy.h"
+#include "quicktrade/schemas/v1.h"
+#include "quicktrade/sim/exchange_simulator.h"
+#include "quicktrade/strategy/market_snapshot.h"
+#include "quicktrade/strategy/strategy.h"
 
-namespace propr::simharness {
+namespace quicktrade::simharness {
 
 enum class Regime { Uptrend, Downtrend, Range, HighVolChop };
 
@@ -247,4 +247,4 @@ inline SimResult run_strategy_sim(const std::string& strategy_name,
   return res;
 }
 
-}  // namespace propr::simharness
+}  // namespace quicktrade::simharness

@@ -1,19 +1,19 @@
 #include <gtest/gtest.h>
 
 #include "fakes/fake_clock.h"
-#include "propr/account/account.h"
-#include "propr/account/challenge_rules.h"
-#include "propr/app/state_machine.h"
-#include "propr/core/ulid.h"
-#include "propr/risk/kill_switch.h"
-#include "propr/risk/leverage_cap.h"
-#include "propr/risk/rate_limiter.h"
-#include "propr/risk/risk_engine.h"
-#include "propr/risk/sizing_policy.h"
-#include "propr/schemas/sign.h"
-#include "propr/schemas/v1.h"
+#include "quicktrade/account/account.h"
+#include "quicktrade/account/challenge_rules.h"
+#include "quicktrade/app/state_machine.h"
+#include "quicktrade/core/ulid.h"
+#include "quicktrade/risk/kill_switch.h"
+#include "quicktrade/risk/leverage_cap.h"
+#include "quicktrade/risk/rate_limiter.h"
+#include "quicktrade/risk/risk_engine.h"
+#include "quicktrade/risk/sizing_policy.h"
+#include "quicktrade/schemas/sign.h"
+#include "quicktrade/schemas/v1.h"
 
-using namespace propr;
+using namespace quicktrade;
 
 namespace {
 struct Fixture {
@@ -68,7 +68,7 @@ TEST(RiskEngineTest, ApprovesReasonableEntry) {
 
 TEST(RiskEngineTest, RejectsWhenStateNotLive) {
   Fixture s;
-  s.sm.transition(propr::app::AppState::Blind);
+  s.sm.transition(quicktrade::app::AppState::Blind);
   auto d = s.engine.evaluate(reasonable_long());
   EXPECT_EQ(d.outcome, schemas::v1::RiskOutcomeV1::Reject);
   EXPECT_EQ(d.reason, schemas::v1::RiskReasonV1::StateNotLive);
@@ -77,7 +77,7 @@ TEST(RiskEngineTest, RejectsWhenStateNotLive) {
 
 TEST(RiskEngineTest, RejectsWhenKillSwitchArmed) {
   Fixture s;
-  s.kill.force_arm(propr::core::KillSwitchTrip::Reason::ManualHalt, "x");
+  s.kill.force_arm(quicktrade::core::KillSwitchTrip::Reason::ManualHalt, "x");
   auto d = s.engine.evaluate(reasonable_long());
   EXPECT_EQ(d.outcome, schemas::v1::RiskOutcomeV1::Reject);
   EXPECT_EQ(d.reason, schemas::v1::RiskReasonV1::KillSwitchArmed);
@@ -122,7 +122,7 @@ TEST(RiskEngineTest, RejectsStackingWhenPositionAlreadyOpen) {
 
 TEST(RiskEngineTest, FlattenAllowedInBlind) {
   Fixture s;
-  s.sm.transition(propr::app::AppState::Blind);
+  s.sm.transition(quicktrade::app::AppState::Blind);
   schemas::v1::IntentV1 i;
   i.intent_uuid = "F";
   i.kind = schemas::v1::IntentKindV1::Flatten;

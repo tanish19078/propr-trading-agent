@@ -2,13 +2,13 @@
 
 #include <atomic>
 
-#include "propr/core/clock.h"
+#include "quicktrade/core/clock.h"
 
-// Note: namespace is `propr::test_support`, NOT `propr::testing`. Anything named
+// Note: namespace is `quicktrade::test_support`, NOT `quicktrade::testing`. Anything named
 // `testing` clashes with GoogleTest's top-level `::testing` namespace through
 // argument-dependent lookup, which triggers cryptic
 // "reference to 'testing' is ambiguous" errors in test files.
-namespace propr::test_support {
+namespace quicktrade::test_support {
 
 class FakeClock final : public core::Clock {
  public:
@@ -21,4 +21,4 @@ class FakeClock final : public core::Clock {
   std::atomic<std::int64_t> ns_;
 };
 
-}  // namespace propr::test_support
+}  // namespace quicktrade::test_support

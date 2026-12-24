@@ -1,8 +1,8 @@
-#include "propr/risk/sizing_policy.h"
+#include "quicktrade/risk/sizing_policy.h"
 
 #include <algorithm>
 
-namespace propr::risk {
+namespace quicktrade::risk {
 
 namespace {
 constexpr int kBpsScale = 10000;
@@ -58,4 +58,4 @@ core::Qty SizingPolicy::max_qty(core::Money risk_budget,
   return static_cast<core::Qty>(q);
 }
 
-}  // namespace propr::risk
+}  // namespace quicktrade::risk

@@ -1,6 +1,6 @@
-#include "propr/account/account.h"
+#include "quicktrade/account/account.h"
 
-namespace propr::account {
+namespace quicktrade::account {
 
 void Account::apply_account_update(core::Money balance,
                                    core::Money total_unrealized_pnl,
@@ -152,4 +152,4 @@ bool Account::has_margin_for(core::Money required_margin) const {
   return free >= required_margin;
 }
 
-}  // namespace propr::account
+}  // namespace quicktrade::account

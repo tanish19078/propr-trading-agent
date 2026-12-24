@@ -1,4 +1,4 @@
-#include "propr/app/sim_runner.h"
+#include "quicktrade/app/sim_runner.h"
 
 #include <algorithm>
 #include <charconv>
@@ -6,26 +6,26 @@
 #include <fstream>
 #include <iostream>
 
-#include "propr/account/account.h"
-#include "propr/account/challenge_rules.h"
-#include "propr/app/preflight.h"
-#include "propr/app/state_machine.h"
-#include "propr/core/event_bus.h"
-#include "propr/core/sim_clock.h"
-#include "propr/core/ulid.h"
-#include "propr/exec/order_manager.h"
-#include "propr/log/logger.h"
-#include "propr/persist/journal.h"
-#include "propr/risk/kill_switch.h"
-#include "propr/risk/leverage_cap.h"
-#include "propr/risk/rate_limiter.h"
-#include "propr/risk/risk_engine.h"
-#include "propr/risk/sizing_policy.h"
-#include "propr/sim/exchange_simulator.h"
-#include "propr/strategy/market_snapshot.h"
-#include "propr/strategy/strategy.h"
+#include "quicktrade/account/account.h"
+#include "quicktrade/account/challenge_rules.h"
+#include "quicktrade/app/preflight.h"
+#include "quicktrade/app/state_machine.h"
+#include "quicktrade/core/event_bus.h"
+#include "quicktrade/core/sim_clock.h"
+#include "quicktrade/core/ulid.h"
+#include "quicktrade/exec/order_manager.h"
+#include "quicktrade/log/logger.h"
+#include "quicktrade/persist/journal.h"
+#include "quicktrade/risk/kill_switch.h"
+#include "quicktrade/risk/leverage_cap.h"
+#include "quicktrade/risk/rate_limiter.h"
+#include "quicktrade/risk/risk_engine.h"
+#include "quicktrade/risk/sizing_policy.h"
+#include "quicktrade/sim/exchange_simulator.h"
+#include "quicktrade/strategy/market_snapshot.h"
+#include "quicktrade/strategy/strategy.h"
 
-namespace propr::app {
+namespace quicktrade::app {
 
 namespace {
 
@@ -207,7 +207,7 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
   preflight.add("daily_snapshot_present", [&] { return engine.daily_snapshot() > 0; });
   preflight.add("kill_switch_clean", [&] { return !kill.armed(); });
   if (auto fail = preflight.run()) {
-    PROPR_LOG_ERROR("preflight failed: {}", fail->gate);
+    QUICKTRADE_LOG_ERROR("preflight failed: {}", fail->gate);
     sm.transition(AppState::Halted);
     sum.final_state = to_string(sm.state());
     return sum;
@@ -367,4 +367,4 @@ int SimRunner::run() {
   return s.kill_switch_tripped ? 1 : 0;
 }
 
-}  // namespace propr::app
+}  // namespace quicktrade::app

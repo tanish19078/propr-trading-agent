@@ -1,4 +1,4 @@
-# Runtime risk, path, and strategy configuration (shared by --sim, propr_backtest, and --live-hl).
+# Runtime risk, path, and strategy configuration (shared by --sim, quicktrade_backtest, and --live-hl).
 # Live Hyperliquid credentials belong in environment variables (see config/.env.example), never here.
 
 rules:

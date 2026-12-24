@@ -1,4 +1,4 @@
-#include "propr/venue/hyperliquid_executor.h"
+#include "quicktrade/venue/hyperliquid_executor.h"
 
 #include <nlohmann/json.hpp>
 
@@ -6,10 +6,10 @@
 #include <cstdlib>
 #include <string>
 
-#include "propr/core/decimal.h"
-#include "propr/log/logger.h"
+#include "quicktrade/core/decimal.h"
+#include "quicktrade/log/logger.h"
 
-namespace propr::venue {
+namespace quicktrade::venue {
 
 namespace {
 
@@ -178,7 +178,7 @@ core::Result<std::unique_ptr<HyperliquidExecutor>> HyperliquidExecutor::create(
     return core::make_error(
         core::Error::Code::StateError,
         "mainnet execution blocked: set allow_mainnet=true (--i-understand-mainnet / "
-        "PROPR_ALLOW_MAINNET=1) to explicitly enable mainnet");
+        "QUICKTRADE_ALLOW_MAINNET=1) to explicitly enable mainnet");
   }
 
   std::string user_addr = signer.address_hex();
@@ -520,7 +520,7 @@ schemas::v1::ExecutionReportV1 HyperliquidExecutor::submit_orders_(
       build_exchange_envelope(std::move(action_j), nonce, *sig, vault_hex_).dump();
 
   if (cfg_.dry_run) {
-    PROPR_LOG_INFO("hyperliquid dry_run order ({} leg(s), grouping={}, nonce={}): {}",
+    QUICKTRADE_LOG_INFO("hyperliquid dry_run order ({} leg(s), grouping={}, nonce={}): {}",
                    orders.size(), grouping, nonce, body);
     rep.status = ExecutionStatusV1::Accepted;
     rep.detail = "dry_run";
@@ -725,7 +725,7 @@ schemas::v1::ExecutionReportV1 HyperliquidExecutor::cancel_all() {
       build_exchange_envelope(std::move(action_j), nonce, *sig, vault_hex_).dump();
 
   if (cfg_.dry_run) {
-    PROPR_LOG_INFO("hyperliquid dry_run cancel_all ({} order(s), nonce={}): {}",
+    QUICKTRADE_LOG_INFO("hyperliquid dry_run cancel_all ({} order(s), nonce={}): {}",
                    open->size(), nonce, body);
     rep.status = ExecutionStatusV1::Cancelled;
     rep.detail = "dry_run cancel_all (" + std::to_string(open->size()) + ")";
@@ -822,4 +822,4 @@ schemas::v1::ExecutionReportV1 HyperliquidExecutor::close(const std::string& ass
   return submit_orders_({wire}, "na", /*command_uuid=*/"", /*intent_uuid=*/"", wire_qty_nano);
 }
 
-}  // namespace propr::venue
+}  // namespace quicktrade::venue

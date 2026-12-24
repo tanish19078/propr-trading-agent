@@ -1,4 +1,4 @@
-#include "propr/venue/hyperliquid_runner.h"
+#include "quicktrade/venue/hyperliquid_runner.h"
 
 #include <algorithm>
 #include <atomic>
@@ -11,31 +11,31 @@
 #include <thread>
 #include <type_traits>
 
-#include "propr/account/account.h"
-#include "propr/account/challenge_rules.h"
-#include "propr/app/preflight.h"
-#include "propr/app/state_machine.h"
-#include "propr/core/clock.h"
-#include "propr/core/decimal.h"
-#include "propr/core/event_bus.h"
-#include "propr/core/ulid.h"
-#include "propr/exec/order_manager.h"
-#include "propr/log/logger.h"
-#include "propr/persist/journal.h"
-#include "propr/risk/kill_switch.h"
-#include "propr/risk/leverage_cap.h"
-#include "propr/risk/rate_limiter.h"
-#include "propr/risk/risk_engine.h"
-#include "propr/risk/sizing_policy.h"
-#include "propr/strategy/market_snapshot.h"
-#include "propr/strategy/strategy.h"
-#include "propr/venue/http_transport.h"
-#include "propr/venue/hyperliquid_crypto.h"
-#include "propr/venue/hyperliquid_executor.h"
-#include "propr/venue/hyperliquid_ws_feed.h"
-#include "propr/venue/ws_client.h"
+#include "quicktrade/account/account.h"
+#include "quicktrade/account/challenge_rules.h"
+#include "quicktrade/app/preflight.h"
+#include "quicktrade/app/state_machine.h"
+#include "quicktrade/core/clock.h"
+#include "quicktrade/core/decimal.h"
+#include "quicktrade/core/event_bus.h"
+#include "quicktrade/core/ulid.h"
+#include "quicktrade/exec/order_manager.h"
+#include "quicktrade/log/logger.h"
+#include "quicktrade/persist/journal.h"
+#include "quicktrade/risk/kill_switch.h"
+#include "quicktrade/risk/leverage_cap.h"
+#include "quicktrade/risk/rate_limiter.h"
+#include "quicktrade/risk/risk_engine.h"
+#include "quicktrade/risk/sizing_policy.h"
+#include "quicktrade/strategy/market_snapshot.h"
+#include "quicktrade/strategy/strategy.h"
+#include "quicktrade/venue/http_transport.h"
+#include "quicktrade/venue/hyperliquid_crypto.h"
+#include "quicktrade/venue/hyperliquid_executor.h"
+#include "quicktrade/venue/hyperliquid_ws_feed.h"
+#include "quicktrade/venue/ws_client.h"
 
-namespace propr::venue {
+namespace quicktrade::venue {
 
 namespace {
 
@@ -155,10 +155,10 @@ int HyperliquidRunner::run_ws_check(bool mainnet, int seconds, std::string_view 
 }
 
 int HyperliquidRunner::run() {
-  const bool allow_mainnet = rc_.allow_mainnet || env_truthy("PROPR_ALLOW_MAINNET");
+  const bool allow_mainnet = rc_.allow_mainnet || env_truthy("QUICKTRADE_ALLOW_MAINNET");
   if (rc_.mainnet && !allow_mainnet) {
     std::cerr << "ERROR: mainnet execution blocked. Pass BOTH --mainnet AND "
-                 "--i-understand-mainnet (or set PROPR_ALLOW_MAINNET=1) to enable mainnet.\n";
+                 "--i-understand-mainnet (or set QUICKTRADE_ALLOW_MAINNET=1) to enable mainnet.\n";
     return 2;
   }
 
@@ -259,7 +259,7 @@ int HyperliquidRunner::run() {
   if (account.equity() <= 0 && rc_.dry_run) {
     dry_run_shadow_equity = true;
     account.apply_account_update(cfg_.rules.initial_balance, 0, 0, 0, cfg_.rules.initial_balance);
-    PROPR_LOG_WARN("dry_run wallet has $0 testnet equity; using shadow equity=${}",
+    QUICKTRADE_LOG_WARN("dry_run wallet has $0 testnet equity; using shadow equity=${}",
                    core::format_money_micro(cfg_.rules.initial_balance));
   }
 
@@ -351,7 +351,7 @@ int HyperliquidRunner::run() {
     auto trip = kill.check_floating_values(m.equity, m.high_water_mark, rules);
     if (!trip) trip = kill.check_daily_values(m.equity, rules, engine.daily_snapshot());
     if (trip) {
-      PROPR_LOG_ERROR("KILL SWITCH TRIPPED ({}) -> FLATTENING", trip->detail);
+      QUICKTRADE_LOG_ERROR("KILL SWITCH TRIPPED ({}) -> FLATTENING", trip->detail);
       journal.write_event(trip->at_ns, "kill_switch_trip",
                           R"({"detail":")" + trip->detail + R"("})");
       sm.transition(app::AppState::Flattening);
@@ -379,7 +379,7 @@ int HyperliquidRunner::run() {
             decision.command.has_value()) {
           ++intents_sent;
           const auto rep = order_manager.execute(*decision.command);
-          PROPR_LOG_INFO("hyperliquid exec status={} filled={} avg_px={} detail={}",
+          QUICKTRADE_LOG_INFO("hyperliquid exec status={} filled={} avg_px={} detail={}",
                          static_cast<int>(rep.status),
                          core::format_qty_nano(rep.filled_quantity_nano),
                          core::format_price_micro(rep.average_fill_price_micro),
@@ -429,7 +429,7 @@ int HyperliquidRunner::run() {
                     if (!e.connected) {
                       consecutive_clean_reconciles = 0;
                       if (sm.state() == app::AppState::Live) {
-                        PROPR_LOG_ERROR("hyperliquid_ws dropped -> entering BLIND state");
+                        QUICKTRADE_LOG_ERROR("hyperliquid_ws dropped -> entering BLIND state");
                         sm.transition(app::AppState::Blind);
                       }
                     } else {
@@ -437,7 +437,7 @@ int HyperliquidRunner::run() {
                       need_reconcile = true;
                     }
                   } else if constexpr (std::is_same_v<T, schemas::v1::FillV1>) {
-                    PROPR_LOG_INFO("hyperliquid_ws fill {} {} qty={} px={} fee={}",
+                    QUICKTRADE_LOG_INFO("hyperliquid_ws fill {} {} qty={} px={} fee={}",
                                    e.side, e.asset_base,
                                    core::format_qty_nano(e.quantity_nano),
                                    core::format_price_micro(e.price_micro),
@@ -463,7 +463,7 @@ int HyperliquidRunner::run() {
       const core::Nanos silence_ms = (now_ns - last_good_tick_ns) / 1'000'000LL;
       if (silence_ms >= cfg_.limits.ws_blind_mode_after_ms &&
           sm.state() == app::AppState::Live) {
-        PROPR_LOG_ERROR("WS feed silent for {} ms -> entering BLIND state", silence_ms);
+        QUICKTRADE_LOG_ERROR("WS feed silent for {} ms -> entering BLIND state", silence_ms);
         consecutive_clean_reconciles = 0;
         sm.transition(app::AppState::Blind);
       }
@@ -480,7 +480,7 @@ int HyperliquidRunner::run() {
           ++consecutive_clean_reconciles;
           if (ws_connected && sm.state() == app::AppState::Blind &&
               consecutive_clean_reconciles >= 2) {
-            PROPR_LOG_INFO("WS up + {} clean reconciles -> recovering BLIND -> LIVE",
+            QUICKTRADE_LOG_INFO("WS up + {} clean reconciles -> recovering BLIND -> LIVE",
                            consecutive_clean_reconciles);
             sm.transition(app::AppState::Live);
           }
@@ -489,7 +489,7 @@ int HyperliquidRunner::run() {
           }
         } else {
           consecutive_clean_reconciles = 0;
-          PROPR_LOG_WARN("clearinghouse reconcile failed: {}", ch.error().message);
+          QUICKTRADE_LOG_WARN("clearinghouse reconcile failed: {}", ch.error().message);
         }
       }
     }
@@ -510,12 +510,12 @@ int HyperliquidRunner::run() {
 
       auto mids = exec.fetch_all_mids();
       if (!mids.has_value()) {
-        PROPR_LOG_WARN("hyperliquid allMids poll {} failed: {}", polls, mids.error().message);
+        QUICKTRADE_LOG_WARN("hyperliquid allMids poll {} failed: {}", polls, mids.error().message);
         consecutive_clean_reconciles = 0;
         const core::Nanos silence_ms = (now_ns - last_good_tick_ns) / 1'000'000LL;
         if (silence_ms >= cfg_.limits.ws_blind_mode_after_ms &&
             sm.state() == app::AppState::Live) {
-          PROPR_LOG_ERROR("feed silent for {} ms -> entering BLIND state", silence_ms);
+          QUICKTRADE_LOG_ERROR("feed silent for {} ms -> entering BLIND state", silence_ms);
           sm.transition(app::AppState::Blind);
         }
         sleep_interruptible_ms(poll_ms);
@@ -530,13 +530,13 @@ int HyperliquidRunner::run() {
         if (ch.has_value()) {
           ++consecutive_clean_reconciles;
           if (sm.state() == app::AppState::Blind && consecutive_clean_reconciles >= 2) {
-            PROPR_LOG_INFO("reconcile clean ({}x) -> recovering BLIND -> LIVE",
+            QUICKTRADE_LOG_INFO("reconcile clean ({}x) -> recovering BLIND -> LIVE",
                            consecutive_clean_reconciles);
             sm.transition(app::AppState::Live);
           }
         } else {
           consecutive_clean_reconciles = 0;
-          PROPR_LOG_WARN("clearinghouse reconcile failed: {}", ch.error().message);
+          QUICKTRADE_LOG_WARN("clearinghouse reconcile failed: {}", ch.error().message);
         }
       }
 
@@ -558,4 +558,4 @@ int HyperliquidRunner::run() {
   return kill.armed() ? 1 : 0;
 }
 
-}  // namespace propr::venue
+}  // namespace quicktrade::venue

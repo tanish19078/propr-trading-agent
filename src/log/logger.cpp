@@ -1,4 +1,4 @@
-#include "propr/log/logger.h"
+#include "quicktrade/log/logger.h"
 
 #include <spdlog/pattern_formatter.h>
 #include <spdlog/sinks/rotating_file_sink.h>
@@ -7,7 +7,7 @@
 #include <memory>
 #include <mutex>
 
-namespace propr::log {
+namespace quicktrade::log {
 namespace {
 std::shared_ptr<spdlog::logger> g_logger;
 std::once_flag g_init_flag;
@@ -26,7 +26,7 @@ void init(const std::string& path, spdlog::level::level_enum lvl) {
     console->set_formatter(std::make_unique<spdlog::pattern_formatter>(
         "%H:%M:%S.%e %^%l%$ %v", spdlog::pattern_time_type::utc));
     g_logger = std::make_shared<spdlog::logger>(
-        "propr", spdlog::sinks_init_list{file, console});
+        "quicktrade", spdlog::sinks_init_list{file, console});
     g_logger->set_level(lvl);
     g_logger->flush_on(spdlog::level::warn);
     spdlog::register_logger(g_logger);
@@ -35,9 +35,9 @@ void init(const std::string& path, spdlog::level::level_enum lvl) {
 
 std::shared_ptr<spdlog::logger> logger() {
   if (!g_logger) {
-    g_logger = spdlog::stderr_color_mt("propr");
+    g_logger = spdlog::stderr_color_mt("quicktrade");
   }
   return g_logger;
 }
 
-}  // namespace propr::log
+}  // namespace quicktrade::log

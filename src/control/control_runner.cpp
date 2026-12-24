@@ -1,4 +1,4 @@
-#include "propr/control/control_runner.h"
+#include "quicktrade/control/control_runner.h"
 
 #include <atomic>
 #include <chrono>
@@ -7,11 +7,11 @@
 #include <iostream>
 #include <thread>
 
-#include "propr/control/dashboard_html.h"
-#include "propr/control/http_server.h"
-#include "propr/control/session_controller.h"
+#include "quicktrade/control/dashboard_html.h"
+#include "quicktrade/control/http_server.h"
+#include "quicktrade/control/session_controller.h"
 
-namespace propr::control {
+namespace quicktrade::control {
 
 namespace {
 
@@ -34,7 +34,7 @@ ControlRunner::ControlRunner(config::RuntimeConfig cfg, Config rc)
     : cfg_(std::move(cfg)), rc_(std::move(rc)) {}
 
 int ControlRunner::run() {
-  const bool allow_mainnet = rc_.allow_mainnet || env_truthy("PROPR_ALLOW_MAINNET");
+  const bool allow_mainnet = rc_.allow_mainnet || env_truthy("QUICKTRADE_ALLOW_MAINNET");
   SessionController controller(cfg_, allow_mainnet);
 
   LocalHttpServer server(rc_.bind_addr, rc_.port, [&](const HttpRequest& req) {
@@ -50,7 +50,7 @@ int ControlRunner::run() {
   std::signal(SIGINT, handle_control_signal);
   std::signal(SIGTERM, handle_control_signal);
 
-  std::cout << "--- propr control plane ---\n"
+  std::cout << "--- quicktrade control plane ---\n"
             << "dashboard: http://" << server.bind_addr() << ":" << server.bound_port() << "/\n"
             << "mainnet:   " << (allow_mainnet ? "UNLOCKED (explicit opt-in)" : "LOCKED (testnet-first)") << "\n"
             << "press Ctrl+C to stop cleanly.\n"
@@ -66,4 +66,4 @@ int ControlRunner::run() {
   return 0;
 }
 
-}  // namespace propr::control
+}  // namespace quicktrade::control

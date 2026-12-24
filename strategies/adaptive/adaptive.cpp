@@ -10,9 +10,9 @@
 #include <string>
 #include <string_view>
 
-#include "propr/strategy/strategy.h"
+#include "quicktrade/strategy/strategy.h"
 
-namespace propr::strategy {
+namespace quicktrade::strategy {
 
 namespace {
 
@@ -126,4 +126,4 @@ class Adaptive final : public Strategy {
 
 std::unique_ptr<Strategy> make_adaptive() { return std::make_unique<Adaptive>(); }
 
-}  // namespace propr::strategy
+}  // namespace quicktrade::strategy

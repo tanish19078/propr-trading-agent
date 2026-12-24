@@ -1,10 +1,10 @@
-#include "propr/exec/order_manager.h"
+#include "quicktrade/exec/order_manager.h"
 
 #include <fmt/format.h>
 
-#include "propr/schemas/sign.h"
+#include "quicktrade/schemas/sign.h"
 
-namespace propr::exec {
+namespace quicktrade::exec {
 
 namespace {
 using schemas::v1::ExecutionReportV1;
@@ -139,4 +139,4 @@ void OrderManager::retry_unresolved() {
   }
 }
 
-}  // namespace propr::exec
+}  // namespace quicktrade::exec

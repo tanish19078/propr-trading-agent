@@ -1,16 +1,16 @@
-#include "propr/core/sha256.h"
+#include "quicktrade/core/sha256.h"
 
 #include <algorithm>
 #include <cstring>
 
 #if defined(__SHA__) && defined(__SSE4_1__)
 #include <immintrin.h>
-#define PROPR_HAVE_SHA_NI 1
+#define QUICKTRADE_HAVE_SHA_NI 1
 #else
-#define PROPR_HAVE_SHA_NI 0
+#define QUICKTRADE_HAVE_SHA_NI 0
 #endif
 
-namespace propr::core {
+namespace quicktrade::core {
 
 namespace {
 
@@ -27,7 +27,7 @@ alignas(16) constexpr std::uint32_t kK[64] = {
     0xc67178f2,
 };
 
-#if !PROPR_HAVE_SHA_NI
+#if !QUICKTRADE_HAVE_SHA_NI
 inline std::uint32_t rotr(std::uint32_t x, int n) noexcept {
   return (x >> n) | (x << (32 - n));
 }
@@ -104,7 +104,7 @@ Sha256::Sha256() noexcept {
 }
 
 void Sha256::transform_(const std::uint8_t* block) noexcept {
-#if PROPR_HAVE_SHA_NI
+#if QUICKTRADE_HAVE_SHA_NI
   const __m128i shuf_mask =
       _mm_set_epi64x(0x0c0d0e0f08090a0bULL, 0x0405060700010203ULL);
 
@@ -300,4 +300,4 @@ std::string hmac_sha256_hex(std::string_view key, std::string_view message) {
   return out;
 }
 
-}  // namespace propr::core
+}  // namespace quicktrade::core

@@ -10,9 +10,9 @@
 #include <string>
 #include <string_view>
 
-#include "propr/strategy/strategy.h"
+#include "quicktrade/strategy/strategy.h"
 
-namespace propr::strategy {
+namespace quicktrade::strategy {
 
 namespace {
 
@@ -151,4 +151,4 @@ class RangeMR final : public Strategy {
 
 std::unique_ptr<Strategy> make_range_mr() { return std::make_unique<RangeMR>(); }
 
-}  // namespace propr::strategy
+}  // namespace quicktrade::strategy

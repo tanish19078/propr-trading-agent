@@ -1,10 +1,10 @@
-# Propr Trading Engine — Engineering Invariants
+# QuickTrade — Engineering Invariants
 
 Pure C++20 trading engine, survival-first risk state machine, deterministic perpetual futures simulator/backtester, and optional Hyperliquid Perps L1 adapter. Read before changing anything: the rules below are load-bearing invariants.
 
 ## Mission
 
-Keep `propr_core` minimal, fast, and survival-first (state machine, risk engine, signed commands, SQLite WAL journal, built-in strategies, deterministic simulator/backtester) with **zero network/HTTP/TLS dependencies**. Live exchange adapters plug in strictly behind `exec::OrderExecutor` + `core::EventBus` in separate optional libraries.
+Keep `quicktrade_core` minimal, fast, and survival-first (state machine, risk engine, signed commands, SQLite WAL journal, built-in strategies, deterministic simulator/backtester) with **zero network/HTTP/TLS dependencies**. Live exchange adapters plug in strictly behind `exec::OrderExecutor` + `core::EventBus` in separate optional libraries.
 
 Survival > peak P&L. The product is the safety state machine; strategies and execution venues are interchangeable.
 
@@ -25,7 +25,7 @@ Implemented once in `src/account/account.cpp` (`Account::equity()`, `Account::sn
 - UTC everywhere (`core::Clock`, `spdlog::pattern_time_type::utc`).
 
 ### 3. Single canonical schema (`schemas/v1.h`)
-All cross-module messages and `core::EventBus` events live in `include/propr/schemas/v1.h`:
+All cross-module messages and `core::EventBus` events live in `include/quicktrade/schemas/v1.h`:
 `TickV1`, `AccountSnapshotV1`, `IntentV1`, `OrderCommandV1`, `RiskDecisionV1`, `ExecutionReportV1`, `FillV1`, `PositionUpdateV1`, `KillSwitchTripV1`, `ReconcileDivergenceV1`, `DailyResetV1`, `WsStatusV1`.
 Never reorder fields in `src/schemas/sign.cpp::format_canonical` without bumping `kVersion`.
 
@@ -54,7 +54,7 @@ MarketTicks / Feed  -->  EventBus (lock-free MPSC + event-driven wait_and_drain)
                         OrderExecutor (venue boundary)
                           ├── sim::ExchangeSimulator (longs, shorts, brackets,
                           │   monotonic breakeven & trailing stops, faults)
-                          └── venue::HyperliquidExecutor (optional propr_hyperliquid lib:
+                          └── venue::HyperliquidExecutor (optional quicktrade_hyperliquid lib:
                               Keccak-256 + MsgPack + RFC 6979 EIP-712 + HTTP/2 +
                               RFC 6455 TLS WebSocket EventBus feed + normalTpsl)
 ```
@@ -82,9 +82,9 @@ any -> HALTED
 - Token bucket reserves dedicated capacity for emergency flattens (`normal` vs `reserved`).
 
 ### 7. Venue & control plane isolation + mainnet safety
-- `propr_core` must never link `libcurl`, `OpenSSL`, or any network library. Live exchange code lives exclusively in `propr_hyperliquid` (`src/venue/`) and the local HTTP dashboard lives exclusively in `propr_control` (`src/control/`).
-- `LocalHttpServer` binds to `127.0.0.1` loopback by default and refuses mainnet sessions via `/api/start` unless the process itself was explicitly started with `--mainnet --i-understand-mainnet` or `PROPR_ALLOW_MAINNET=1`.
-- `HyperliquidExecutor` defaults to Testnet (`https://api.hyperliquid-testnet.xyz`, EIP-712 `source="b"`) and refuses Mainnet unless BOTH `mainnet=true` AND `allow_mainnet=true` (`--mainnet --i-understand-mainnet` or `PROPR_ALLOW_MAINNET=1`).
+- `quicktrade_core` must never link `libcurl`, `OpenSSL`, or any network library. Live exchange code lives exclusively in `quicktrade_hyperliquid` (`src/venue/`) and the local HTTP dashboard lives exclusively in `quicktrade_control` (`src/control/`).
+- `LocalHttpServer` binds to `127.0.0.1` loopback by default and refuses mainnet sessions via `/api/start` unless the process itself was explicitly started with `--mainnet --i-understand-mainnet` or `QUICKTRADE_ALLOW_MAINNET=1`.
+- `HyperliquidExecutor` defaults to Testnet (`https://api.hyperliquid-testnet.xyz`, EIP-712 `source="b"`) and refuses Mainnet unless BOTH `mainnet=true` AND `allow_mainnet=true` (`--mainnet --i-understand-mainnet` or `QUICKTRADE_ALLOW_MAINNET=1`).
 - Never hardcode Hyperliquid asset indices; always resolve `(asset_index, sz_decimals)` dynamically via `/info` `{"type":"meta"}`.
 - Use `nlohmann::ordered_json` for `/exchange` payloads so JSON key order matches `pack_order_action` / `pack_cancel_action` MessagePack bytes verbatim.
 - Never log or commit `HYPERLIQUID_PRIVATE_KEY`; `HyperliquidSigner` zeroes key memory on destruction/move via `OPENSSL_cleanse`.
@@ -94,7 +94,7 @@ any -> HALTED
 All commits must compile cleanly under `-Wall -Wextra -Werror` and pass 100% of `ctest` (currently 95 tests):
 
 ```bash
-cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DPROPR_WERROR=ON
+cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DQUICKTRADE_WERROR=ON
 cmake --build build -j
 ctest --test-dir build --output-on-failure
 
@@ -104,9 +104,9 @@ ctest --test-dir build --output-on-failure
 ./build/tests/test_hyperliquid
 ./build/tests/test_hyperliquid_ws
 ./build/tests/test_control_server
-./build/app/propr_agent --bench
-./build/app/propr_agent --sim --ticks 3000 --seed 7 --strategy adaptive
-./build/app/propr_agent --hl-info-check
-./build/app/propr_agent --hl-ws-check
-./build/app/propr_agent --serve --port 8080
+./build/app/quicktrade_agent --bench
+./build/app/quicktrade_agent --sim --ticks 3000 --seed 7 --strategy adaptive
+./build/app/quicktrade_agent --hl-info-check
+./build/app/quicktrade_agent --hl-ws-check
+./build/app/quicktrade_agent --serve --port 8080
 ```

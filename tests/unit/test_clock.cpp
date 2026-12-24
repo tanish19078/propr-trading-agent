@@ -1,8 +1,8 @@
 #include <gtest/gtest.h>
 
-#include "propr/core/clock.h"
+#include "quicktrade/core/clock.h"
 
-using propr::core::Clock;
+using quicktrade::core::Clock;
 
 namespace {
 constexpr std::int64_t kNsPerSecond = 1'000'000'000LL;

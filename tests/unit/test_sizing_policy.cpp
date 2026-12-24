@@ -1,9 +1,9 @@
 #include <gtest/gtest.h>
 
-#include "propr/risk/sizing_policy.h"
+#include "quicktrade/risk/sizing_policy.h"
 
-using propr::core::usdc;
-using propr::risk::SizingPolicy;
+using quicktrade::core::usdc;
+using quicktrade::risk::SizingPolicy;
 
 TEST(SizingPolicyTest, ZeroEquityZeroRisk) {
   SizingPolicy p;
@@ -38,16 +38,16 @@ TEST(SizingPolicyTest, QtyDerivedFromRiskAndStopGap) {
   // stop   =  9000 * kMicroPerUnit
   // gap    =  1000 * kMicroPerUnit
   // qty    = (10 USDC * kNanoPerUnit) / 1000 USDC = 0.01 BTC = 10_000_000 nano
-  const auto entry = static_cast<propr::core::Price>(10000) * propr::core::kMicroPerUnit;
-  const auto stop = static_cast<propr::core::Price>(9000) * propr::core::kMicroPerUnit;
+  const auto entry = static_cast<quicktrade::core::Price>(10000) * quicktrade::core::kMicroPerUnit;
+  const auto stop = static_cast<quicktrade::core::Price>(9000) * quicktrade::core::kMicroPerUnit;
   const auto q = p.max_qty(usdc(10), entry, stop);
   EXPECT_NEAR(static_cast<double>(q), 10'000'000.0, 1000.0);
 }
 
 TEST(SizingPolicyTest, FeeAndSlippageCostTightensQty) {
   SizingPolicy p;
-  const auto entry = static_cast<propr::core::Price>(60'000) * propr::core::kMicroPerUnit;
-  const auto stop = static_cast<propr::core::Price>(59'700) * propr::core::kMicroPerUnit;  // 50 bps
+  const auto entry = static_cast<quicktrade::core::Price>(60'000) * quicktrade::core::kMicroPerUnit;
+  const auto stop = static_cast<quicktrade::core::Price>(59'700) * quicktrade::core::kMicroPerUnit;  // 50 bps
   const auto budget = usdc(25);
 
   const auto q0 = p.max_qty(budget, entry, stop, 0);
@@ -57,12 +57,12 @@ TEST(SizingPolicyTest, FeeAndSlippageCostTightensQty) {
 
   // Exact fixed-point invariant: notional(stop_gap + cost_px, q26) <= budget.
   const auto gap = entry - stop;
-  const auto cost_px = static_cast<propr::core::Price>(
+  const auto cost_px = static_cast<quicktrade::core::Price>(
       (static_cast<__int128>(entry) * 26 + 9999) / 10000);
-  EXPECT_LE(propr::core::notional(gap + cost_px, q26), budget);
+  EXPECT_LE(quicktrade::core::notional(gap + cost_px, q26), budget);
 
   // Very tight stop (10 bps) with 26 bps round-trip cost must scale down sharply (>70%).
-  const auto tight_stop = static_cast<propr::core::Price>(59'940) * propr::core::kMicroPerUnit;
+  const auto tight_stop = static_cast<quicktrade::core::Price>(59'940) * quicktrade::core::kMicroPerUnit;
   const auto q_tight_0 = p.max_qty(budget, entry, tight_stop, 0);
   const auto q_tight_26 = p.max_qty(budget, entry, tight_stop, 26);
   EXPECT_LT(q_tight_26 * 3, q_tight_0);

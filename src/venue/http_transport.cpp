@@ -1,11 +1,11 @@
-#include "propr/venue/http_transport.h"
+#include "quicktrade/venue/http_transport.h"
 
 #include <curl/curl.h>
 
 #include <algorithm>
 #include <mutex>
 
-namespace propr::venue {
+namespace quicktrade::venue {
 
 namespace {
 
@@ -45,7 +45,7 @@ CurlHttpTransport::CurlHttpTransport() {
   curl_easy_setopt(h, CURLOPT_SSL_VERIFYHOST, 2L);
   curl_easy_setopt(h, CURLOPT_ACCEPT_ENCODING, "");
   curl_easy_setopt(h, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2TLS);
-  curl_easy_setopt(h, CURLOPT_USERAGENT, "propr-agent/1.0");
+  curl_easy_setopt(h, CURLOPT_USERAGENT, "quicktrade/1.0");
 }
 
 CurlHttpTransport::~CurlHttpTransport() {
@@ -92,4 +92,4 @@ HttpResponse CurlHttpTransport::post_json(std::string_view url,
   return resp;
 }
 
-}  // namespace propr::venue
+}  // namespace quicktrade::venue

@@ -26,7 +26,7 @@ jobs:
             libssl-dev
 
       - name: Configure
-        run: cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DPROPR_WERROR=ON
+        run: cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DQUICKTRADE_WERROR=ON
 
       - name: Build
         run: cmake --build build -j$(nproc)
@@ -47,12 +47,12 @@ jobs:
 
       - name: Simulator & benchmark smoke (--sim / --bench)
         run: |
-          ./build/app/propr_agent --sim --ticks 500 --seed 13
-          ./build/app/propr_agent --bench
+          ./build/app/quicktrade_agent --sim --ticks 500 --seed 13
+          ./build/app/quicktrade_agent --bench
 
       - name: Backtest smoke on generated sample
         run: |
-          ./build/backtest/propr_backtest --gen-sample 1000 data/sample_btc.csv
-          ./build/backtest/propr_backtest \
+          ./build/backtest/quicktrade_backtest --gen-sample 1000 data/sample_btc.csv
+          ./build/backtest/quicktrade_backtest \
             --strategy adaptive \
             --params strategies/adaptive/params.yaml --data data/sample_btc.csv

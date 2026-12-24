@@ -1,8 +1,8 @@
 #include <gtest/gtest.h>
 
-#include "propr/app/preflight.h"
+#include "quicktrade/app/preflight.h"
 
-using propr::app::Preflight;
+using quicktrade::app::Preflight;
 
 TEST(PreflightTest, AllGreenReturnsNullopt) {
   Preflight p;

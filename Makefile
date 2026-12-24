@@ -13,7 +13,7 @@ ifneq ($(strip $(VCPKG_ROOT)),)
 endif
 
 configure:
-	cmake -B $(BUILD_DIR) -S . -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) -DPROPR_WERROR=ON $(CMAKE_TOOLCHAIN_ARG)
+	cmake -B $(BUILD_DIR) -S . -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) -DQUICKTRADE_WERROR=ON $(CMAKE_TOOLCHAIN_ARG)
 
 build: configure
 	cmake --build $(BUILD_DIR) -j
@@ -38,27 +38,27 @@ control-test: build
 	$(BUILD_DIR)/tests/test_control_server
 
 bench: build
-	$(BUILD_DIR)/app/propr_agent --bench
+	$(BUILD_DIR)/app/quicktrade_agent --bench
 
 serve: build
-	$(BUILD_DIR)/app/propr_agent --serve --port 8080
+	$(BUILD_DIR)/app/quicktrade_agent --serve --port 8080
 
 sim: build
-	$(BUILD_DIR)/app/propr_agent --sim --ticks 3000 --seed 7 --strategy $(STRATEGY)
+	$(BUILD_DIR)/app/quicktrade_agent --sim --ticks 3000 --seed 7 --strategy $(STRATEGY)
 
 backtest: build
-	$(BUILD_DIR)/backtest/propr_backtest \
+	$(BUILD_DIR)/backtest/quicktrade_backtest \
 	  --strategy $(STRATEGY) \
 	  --params $(PARAMS) --data $(DATA)
 
 hl-info: build
-	$(BUILD_DIR)/app/propr_agent --hl-info-check
+	$(BUILD_DIR)/app/quicktrade_agent --hl-info-check
 
 hl-ws: build
-	$(BUILD_DIR)/app/propr_agent --hl-ws-check --asset $(ASSET)
+	$(BUILD_DIR)/app/quicktrade_agent --hl-ws-check --asset $(ASSET)
 
 hl-dry-run: build
-	$(BUILD_DIR)/app/propr_agent --live-hl --dry-run --asset $(ASSET) --strategy $(STRATEGY)
+	$(BUILD_DIR)/app/quicktrade_agent --live-hl --dry-run --asset $(ASSET) --strategy $(STRATEGY)
 
 format:
 	find include src strategies tests app backtest \( -name '*.h' -o -name '*.cpp' \) \

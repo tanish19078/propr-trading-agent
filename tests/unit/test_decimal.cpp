@@ -1,13 +1,13 @@
 #include <gtest/gtest.h>
 
-#include "propr/core/decimal.h"
+#include "quicktrade/core/decimal.h"
 
-using propr::core::format_money_micro;
-using propr::core::format_price_micro;
-using propr::core::format_qty_nano;
-using propr::core::parse_money_micro;
-using propr::core::parse_price_micro;
-using propr::core::parse_qty_nano;
+using quicktrade::core::format_money_micro;
+using quicktrade::core::format_price_micro;
+using quicktrade::core::format_qty_nano;
+using quicktrade::core::parse_money_micro;
+using quicktrade::core::parse_price_micro;
+using quicktrade::core::parse_qty_nano;
 
 TEST(Decimal, IntegerStrings) {
   EXPECT_EQ(parse_money_micro("0").value(), 0);

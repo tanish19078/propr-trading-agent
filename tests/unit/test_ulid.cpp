@@ -3,9 +3,9 @@
 #include <set>
 #include <thread>
 
-#include "propr/core/ulid.h"
+#include "quicktrade/core/ulid.h"
 
-using propr::core::Ulid;
+using quicktrade::core::Ulid;
 
 TEST(UlidTest, IsTwentySixCharsAndCrockfordOnly) {
   Ulid u;

@@ -1,4 +1,4 @@
-#include "propr/venue/ws_client.h"
+#include "quicktrade/venue/ws_client.h"
 
 #include <openssl/evp.h>
 #include <openssl/rand.h>
@@ -33,7 +33,7 @@
 #include <cstring>
 #include <mutex>
 
-namespace propr::venue {
+namespace quicktrade::venue {
 
 namespace {
 
@@ -488,7 +488,7 @@ core::Result<bool> TlsWsTransport::connect(std::string_view url_sv, int connect_
       "Connection: Upgrade\r\n"
       "Sec-WebSocket-Key: " + ws_key + "\r\n"
       "Sec-WebSocket-Version: 13\r\n"
-      "User-Agent: propr-agent/1.0\r\n"
+      "User-Agent: quicktrade/1.0\r\n"
       "\r\n";
 
   if (!write_all_(reinterpret_cast<const std::uint8_t*>(req.data()), req.size())) {
@@ -619,4 +619,4 @@ WsPollResult TlsWsTransport::poll_message(int timeout_ms) {
   }
 }
 
-}  // namespace propr::venue
+}  // namespace quicktrade::venue

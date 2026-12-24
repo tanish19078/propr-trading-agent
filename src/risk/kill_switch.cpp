@@ -1,9 +1,9 @@
-#include "propr/risk/kill_switch.h"
+#include "quicktrade/risk/kill_switch.h"
 
 #include <algorithm>
 #include <utility>
 
-namespace propr::risk {
+namespace quicktrade::risk {
 
 namespace {
 using schemas::v1::KillSwitchReasonV1;
@@ -156,4 +156,4 @@ void KillSwitch::force_arm(KillSwitchReasonV1 r, std::string detail) {
   try_arm_(r, std::move(detail));
 }
 
-}  // namespace propr::risk
+}  // namespace quicktrade::risk

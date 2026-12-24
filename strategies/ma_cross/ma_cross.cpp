@@ -9,9 +9,9 @@
 #include <string>
 #include <string_view>
 
-#include "propr/strategy/strategy.h"
+#include "quicktrade/strategy/strategy.h"
 
-namespace propr::strategy {
+namespace quicktrade::strategy {
 
 namespace {
 
@@ -113,4 +113,4 @@ class MaCross final : public Strategy {
 
 std::unique_ptr<Strategy> make_ma_cross() { return std::make_unique<MaCross>(); }
 
-}  // namespace propr::strategy
+}  // namespace quicktrade::strategy

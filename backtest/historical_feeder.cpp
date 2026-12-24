@@ -5,7 +5,7 @@
 #include <fstream>
 #include <string_view>
 
-namespace propr::backtest {
+namespace quicktrade::backtest {
 
 bool HistoricalFeeder::load(const std::string& csv_path) {
   std::ifstream f(csv_path, std::ios::binary | std::ios::ate);
@@ -65,4 +65,4 @@ bool HistoricalFeeder::load(const std::string& csv_path) {
   return !ticks_.empty();
 }
 
-}  // namespace propr::backtest
+}  // namespace quicktrade::backtest

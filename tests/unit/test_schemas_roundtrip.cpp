@@ -2,9 +2,9 @@
 
 #include <nlohmann/json.hpp>
 
-#include "propr/schemas/v1.h"
+#include "quicktrade/schemas/v1.h"
 
-using namespace propr::schemas::v1;
+using namespace quicktrade::schemas::v1;
 using json = nlohmann::json;
 
 template <typename T>

@@ -1,6 +1,6 @@
-#include "propr/risk/rate_limiter.h"
+#include "quicktrade/risk/rate_limiter.h"
 
-namespace propr::risk {
+namespace quicktrade::risk {
 
 namespace {
 constexpr double kNsPerSecond = 1e9;
@@ -46,4 +46,4 @@ int RateLimiter::reserved_tokens() const {
   return static_cast<int>(reserved_);
 }
 
-}  // namespace propr::risk
+}  // namespace quicktrade::risk

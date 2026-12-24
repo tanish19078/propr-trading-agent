@@ -1,8 +1,8 @@
-#include "propr/sim/exchange_simulator.h"
+#include "quicktrade/sim/exchange_simulator.h"
 
 #include <algorithm>
 
-namespace propr::sim {
+namespace quicktrade::sim {
 
 namespace {
 using schemas::v1::AccountSnapshotV1;
@@ -597,4 +597,4 @@ void ExchangeSimulator::close_all_at_mark() {
   }
 }
 
-}  // namespace propr::sim
+}  // namespace quicktrade::sim

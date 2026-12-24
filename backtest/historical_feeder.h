@@ -5,9 +5,9 @@
 #include <string>
 #include <vector>
 
-#include "propr/schemas/v1.h"
+#include "quicktrade/schemas/v1.h"
 
-namespace propr::backtest {
+namespace quicktrade::backtest {
 
 class HistoricalFeeder {
  public:
@@ -20,4 +20,4 @@ class HistoricalFeeder {
   std::vector<schemas::v1::TickV1> ticks_;
 };
 
-}  // namespace propr::backtest
+}  // namespace quicktrade::backtest

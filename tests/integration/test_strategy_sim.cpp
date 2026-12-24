@@ -9,7 +9,7 @@
 
 #include "integration/sim_harness.h"
 
-using namespace propr::simharness;
+using namespace quicktrade::simharness;
 
 namespace {
 
@@ -33,7 +33,7 @@ std::vector<Regime> all_regimes() {
   return {Regime::Uptrend, Regime::Downtrend, Regime::Range, Regime::HighVolChop};
 }
 
-std::string money(propr::core::Money m) {
+std::string money(quicktrade::core::Money m) {
   char buf[32];
   std::snprintf(buf, sizeof(buf), "%+.2f", double(m) / 1'000'000.0);
   return buf;

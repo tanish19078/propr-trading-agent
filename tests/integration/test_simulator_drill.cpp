@@ -8,24 +8,24 @@
 #include <filesystem>
 
 #include "fakes/fake_clock.h"
-#include "propr/account/account.h"
-#include "propr/account/challenge_rules.h"
-#include "propr/app/state_machine.h"
-#include "propr/core/event_bus.h"
-#include "propr/core/ulid.h"
-#include "propr/exec/order_manager.h"
-#include "propr/persist/journal.h"
-#include "propr/risk/kill_switch.h"
-#include "propr/risk/leverage_cap.h"
-#include "propr/risk/rate_limiter.h"
-#include "propr/risk/risk_engine.h"
-#include "propr/risk/sizing_policy.h"
-#include "propr/schemas/v1.h"
-#include "propr/sim/exchange_simulator.h"
+#include "quicktrade/account/account.h"
+#include "quicktrade/account/challenge_rules.h"
+#include "quicktrade/app/state_machine.h"
+#include "quicktrade/core/event_bus.h"
+#include "quicktrade/core/ulid.h"
+#include "quicktrade/exec/order_manager.h"
+#include "quicktrade/persist/journal.h"
+#include "quicktrade/risk/kill_switch.h"
+#include "quicktrade/risk/leverage_cap.h"
+#include "quicktrade/risk/rate_limiter.h"
+#include "quicktrade/risk/risk_engine.h"
+#include "quicktrade/risk/sizing_policy.h"
+#include "quicktrade/schemas/v1.h"
+#include "quicktrade/sim/exchange_simulator.h"
 
 namespace fs = std::filesystem;
-using namespace propr;
-using propr::core::usdc;
+using namespace quicktrade;
+using quicktrade::core::usdc;
 
 namespace {
 schemas::v1::IntentV1 mk_long_intent(double mark, double stop,
@@ -62,7 +62,7 @@ schemas::v1::IntentV1 mk_short_intent(double mark, double stop, double tp,
 }  // namespace
 
 TEST(SimulatorDrill, RiskCoreFlattensOnFloatingLossUnderHostileSim) {
-  propr::test_support::FakeClock clock{1'700'000'000'000'000'000LL};
+  quicktrade::test_support::FakeClock clock{1'700'000'000'000'000'000LL};
   core::EventBus bus;
   core::Ulid ulid;
 
@@ -169,7 +169,7 @@ TEST(SimulatorDrill, RiskCoreFlattensOnFloatingLossUnderHostileSim) {
 }
 
 TEST(SimulatorDrill, ShortPositionProfitsOnDropAndTriggersTakeProfit) {
-  propr::test_support::FakeClock clock{1'700'000'000'000'000'000LL};
+  quicktrade::test_support::FakeClock clock{1'700'000'000'000'000'000LL};
   core::EventBus bus;
   core::Ulid ulid;
   persist::Journal journal(":memory:");
@@ -224,7 +224,7 @@ TEST(SimulatorDrill, ShortPositionProfitsOnDropAndTriggersTakeProfit) {
 }
 
 TEST(SimulatorDrill, NoEntriesInBlindState) {
-  propr::test_support::FakeClock clock{0};
+  quicktrade::test_support::FakeClock clock{0};
   core::EventBus bus;
   core::Ulid ulid;
   persist::Journal journal(":memory:");
@@ -260,7 +260,7 @@ TEST(SimulatorDrill, NoEntriesInBlindState) {
 
 TEST(SimulatorDrill, BreakevenPromotionLocksNetGainOnReversal) {
   auto run_side = [](bool is_long) {
-    propr::test_support::FakeClock clock{1'700'000'000'000'000'000LL};
+    quicktrade::test_support::FakeClock clock{1'700'000'000'000'000'000LL};
     core::EventBus bus;
     core::Ulid ulid;
     persist::Journal journal(":memory:");
@@ -336,7 +336,7 @@ TEST(SimulatorDrill, BreakevenPromotionLocksNetGainOnReversal) {
 
 TEST(SimulatorDrill, TrailingStopRatchetsMonotonicallyAndLocksGains) {
   auto run_side = [](bool is_long) {
-    propr::test_support::FakeClock clock{1'700'000'000'000'000'000LL};
+    quicktrade::test_support::FakeClock clock{1'700'000'000'000'000'000LL};
     core::EventBus bus;
     core::Ulid ulid;
     persist::Journal journal(":memory:");
@@ -415,7 +415,7 @@ TEST(SimulatorDrill, TrailingStopRatchetsMonotonicallyAndLocksGains) {
 }
 
 TEST(SimulatorDrill, TracksLossesAndMaxConsecutiveLossStreak) {
-  propr::test_support::FakeClock clock{1'700'000'000'000'000'000LL};
+  quicktrade::test_support::FakeClock clock{1'700'000'000'000'000'000LL};
   core::EventBus bus;
   core::Ulid ulid;
   persist::Journal journal(":memory:");

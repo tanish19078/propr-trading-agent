@@ -1,5 +1,5 @@
 {
-  "name": "propr-agent",
+  "name": "quicktrade",
   "version-string": "0.2.0",
   "dependencies": [
     "nlohmann-json",

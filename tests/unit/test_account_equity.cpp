@@ -1,9 +1,9 @@
 #include <gtest/gtest.h>
 
-#include "propr/account/account.h"
+#include "quicktrade/account/account.h"
 
-using propr::account::Account;
-using propr::core::usdc;
+using quicktrade::account::Account;
+using quicktrade::core::usdc;
 
 TEST(AccountTest, EquityFormulaIsBalancePlusUpnlPlusIsolatedMargin) {
   Account a;

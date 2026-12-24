@@ -1,4 +1,4 @@
-#include "propr/control/http_server.h"
+#include "quicktrade/control/http_server.h"
 
 #include <nlohmann/json.hpp>
 
@@ -22,7 +22,7 @@
 #include <cstring>
 #include <mutex>
 
-namespace propr::control {
+namespace quicktrade::control {
 
 namespace {
 
@@ -300,4 +300,4 @@ void LocalHttpServer::handle_client_(std::intptr_t client_fd) {
   close_sock(cfd);
 }
 
-}  // namespace propr::control
+}  // namespace quicktrade::control

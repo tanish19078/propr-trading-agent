@@ -10,9 +10,9 @@
 #include <string>
 #include <string_view>
 
-#include "propr/strategy/strategy.h"
+#include "quicktrade/strategy/strategy.h"
 
-namespace propr::strategy {
+namespace quicktrade::strategy {
 
 namespace {
 
@@ -192,4 +192,4 @@ class Momentum final : public Strategy {
 
 std::unique_ptr<Strategy> make_momentum() { return std::make_unique<Momentum>(); }
 
-}  // namespace propr::strategy
+}  // namespace quicktrade::strategy

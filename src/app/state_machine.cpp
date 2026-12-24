@@ -1,6 +1,6 @@
-#include "propr/app/state_machine.h"
+#include "quicktrade/app/state_machine.h"
 
-namespace propr::app {
+namespace quicktrade::app {
 
 const char* to_string(AppState s) {
   switch (s) {
@@ -75,4 +75,4 @@ void StateMachine::add_listener(Listener l) {
   listeners_.push_back(std::move(l));
 }
 
-}  // namespace propr::app
+}  // namespace quicktrade::app

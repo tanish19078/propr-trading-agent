@@ -18,15 +18,15 @@
 #include <string>
 #include <thread>
 
-#include "propr/config/config.h"
-#include "propr/control/dashboard_html.h"
-#include "propr/control/http_server.h"
-#include "propr/control/session_controller.h"
+#include "quicktrade/config/config.h"
+#include "quicktrade/control/dashboard_html.h"
+#include "quicktrade/control/http_server.h"
+#include "quicktrade/control/session_controller.h"
 
 namespace {
 
-using namespace propr;
-using namespace propr::control;
+using namespace quicktrade;
+using namespace quicktrade::control;
 
 config::RuntimeConfig make_test_config() {
   config::RuntimeConfig cfg;
@@ -110,7 +110,7 @@ TEST(ControlApiTest, ServesDashboardStrategiesAndBlocksMainnetWithoutOptIn) {
   const auto root = ctrl.handle_request({"GET", "/", "", ""}, kDashboardHtml);
   EXPECT_EQ(root.status, 200);
   EXPECT_NE(root.content_type.find("text/html"), std::string::npos);
-  EXPECT_NE(root.body.find("Propr Trading Engine"), std::string::npos);
+  EXPECT_NE(root.body.find("QuickTrade"), std::string::npos);
 
   const auto strats = ctrl.handle_request({"GET", "/api/strategies", "", ""}, kDashboardHtml);
   EXPECT_EQ(strats.status, 200);

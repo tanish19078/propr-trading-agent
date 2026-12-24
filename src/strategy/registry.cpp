@@ -1,8 +1,8 @@
-#include "propr/strategy/strategy.h"
+#include "quicktrade/strategy/strategy.h"
 
-#include "propr/log/logger.h"
+#include "quicktrade/log/logger.h"
 
-namespace propr::strategy {
+namespace quicktrade::strategy {
 
 std::unique_ptr<Strategy> load_strategy(std::string_view name,
                                         const std::string& params_path) {
@@ -18,15 +18,15 @@ std::unique_ptr<Strategy> load_strategy(std::string_view name,
   } else if (name == "ma_cross") {
     s = make_ma_cross();
   } else {
-    PROPR_LOG_ERROR("unknown strategy: {}", name);
+    QUICKTRADE_LOG_ERROR("unknown strategy: {}", name);
     return nullptr;
   }
 
   if (!params_path.empty() && !s->on_init(params_path)) {
-    PROPR_LOG_ERROR("strategy init failed: {} (params={})", s->name(), params_path);
+    QUICKTRADE_LOG_ERROR("strategy init failed: {} (params={})", s->name(), params_path);
     return nullptr;
   }
   return s;
 }
 
-}  // namespace propr::strategy
+}  // namespace quicktrade::strategy

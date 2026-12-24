@@ -1,15 +1,15 @@
 #include <gtest/gtest.h>
 
 #include "fakes/fake_clock.h"
-#include "propr/account/account.h"
-#include "propr/account/challenge_rules.h"
-#include "propr/risk/kill_switch.h"
+#include "quicktrade/account/account.h"
+#include "quicktrade/account/challenge_rules.h"
+#include "quicktrade/risk/kill_switch.h"
 
-using propr::account::Account;
-using propr::account::ChallengeRules;
-using propr::core::usdc;
-using propr::risk::KillSwitch;
-using propr::test_support::FakeClock;
+using quicktrade::account::Account;
+using quicktrade::account::ChallengeRules;
+using quicktrade::core::usdc;
+using quicktrade::risk::KillSwitch;
+using quicktrade::test_support::FakeClock;
 
 namespace {
 ChallengeRules rules(int dd, int dl) {
@@ -63,17 +63,17 @@ TEST(KillSwitchTest, WsDisconnectAfterThreshold) {
   t.ws_blind_mode_after_ms = 5000;
   KillSwitch ks(t, clock);
   // Last event was at 0 ns (never connected) — no trip regardless of gap.
-  EXPECT_FALSE(ks.check_ws_disconnect(0, "propr").has_value());
+  EXPECT_FALSE(ks.check_ws_disconnect(0, "quicktrade").has_value());
   clock.set(6'000'000'000LL);  // 6s after epoch
-  EXPECT_FALSE(ks.check_ws_disconnect(0, "propr").has_value());
+  EXPECT_FALSE(ks.check_ws_disconnect(0, "quicktrade").has_value());
   // Last event at 1s, now at 6s → gap = 5s → trip.
-  EXPECT_TRUE(ks.check_ws_disconnect(1'000'000'000LL, "propr").has_value());
+  EXPECT_TRUE(ks.check_ws_disconnect(1'000'000'000LL, "quicktrade").has_value());
 }
 
 TEST(KillSwitchTest, ResetClearsArmed) {
   FakeClock clock{0};
   KillSwitch ks(KillSwitch::Tunables{}, clock);
-  ks.force_arm(propr::core::KillSwitchTrip::Reason::ManualHalt, "test");
+  ks.force_arm(quicktrade::core::KillSwitchTrip::Reason::ManualHalt, "test");
   EXPECT_TRUE(ks.armed());
   ks.reset();
   EXPECT_FALSE(ks.armed());

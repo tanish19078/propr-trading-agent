@@ -4,25 +4,25 @@
 #include <iostream>
 #include <string>
 
-#include "propr/app/sim_runner.h"
-#include "propr/config/config.h"
-#include "propr/core/clock.h"
-#include "propr/core/ulid.h"
-#include "propr/log/logger.h"
-#include "propr/schemas/sign.h"
-#include "propr/strategy/market_snapshot.h"
-#ifdef PROPR_HAS_HYPERLIQUID
-#include "propr/venue/hyperliquid_runner.h"
+#include "quicktrade/app/sim_runner.h"
+#include "quicktrade/config/config.h"
+#include "quicktrade/core/clock.h"
+#include "quicktrade/core/ulid.h"
+#include "quicktrade/log/logger.h"
+#include "quicktrade/schemas/sign.h"
+#include "quicktrade/strategy/market_snapshot.h"
+#ifdef QUICKTRADE_HAS_HYPERLIQUID
+#include "quicktrade/venue/hyperliquid_runner.h"
 #endif
-#ifdef PROPR_HAS_CONTROL
-#include "propr/control/control_runner.h"
+#ifdef QUICKTRADE_HAS_CONTROL
+#include "quicktrade/control/control_runner.h"
 #endif
 
 namespace {
 
 void usage() {
   std::cout <<
-      "usage: propr_agent [--config PATH] [--sim | --bench | --serve | --live-hl | --hl-info-check | --hl-ws-check]\n"
+      "usage: quicktrade_agent [--config PATH] [--sim | --bench | --serve | --live-hl | --hl-info-check | --hl-ws-check]\n"
       "                   [--ticks N] [--seed S] [--strategy NAME] [--params PATH]\n"
       "                   [--journal PATH] [--gen-sample TICKS OUT.csv]\n"
       "                   [--port N] [--bind IP] [--dry-run] [--rest-only]\n"
@@ -54,14 +54,14 @@ void usage() {
       "  --asset COIN             Target perp symbol for --live-hl / --hl-ws-check (default: BTC)\n";
 }
 
-int run_benchmarks(const propr::config::RuntimeConfig& cfg) {
+int run_benchmarks(const quicktrade::config::RuntimeConfig& cfg) {
   using Clock = std::chrono::steady_clock;
   std::cout << std::fixed << std::setprecision(1);
 
   // 1. PriceRing push + O(1) prefix-sum SMA/ATR/ER
   {
     constexpr int N = 1'000'000;
-    propr::strategy::PriceRing ring(500);
+    quicktrade::strategy::PriceRing ring(500);
     volatile std::int64_t sink = 0;
     const auto t0 = Clock::now();
     for (int i = 0; i < N; ++i) {
@@ -79,8 +79,8 @@ int run_benchmarks(const propr::config::RuntimeConfig& cfg) {
   // 2. ULID batch + canonical HMAC sign + verify
   {
     constexpr int N = 50'000;
-    propr::core::Ulid ulid{42};
-    propr::schemas::v1::OrderCommandV1 cmd;
+    quicktrade::core::Ulid ulid{42};
+    quicktrade::schemas::v1::OrderCommandV1 cmd;
     cmd.asset_base = "BTC";
     cmd.entry_side = "buy";
     cmd.position_side = "long";
@@ -98,8 +98,8 @@ int run_benchmarks(const propr::config::RuntimeConfig& cfg) {
       cmd.entry_intent_id.assign(ids[2]);
       cmd.stop_intent_id = ids[3];
       cmd.tp_intent_id = ids[4];
-      propr::schemas::sign_in_place(cmd, "bench-secret");
-      verified += propr::schemas::verify(cmd, "bench-secret") ? 1 : 0;
+      quicktrade::schemas::sign_in_place(cmd, "bench-secret");
+      verified += quicktrade::schemas::verify(cmd, "bench-secret") ? 1 : 0;
     }
     const double ns = static_cast<double>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - t0).count());
@@ -108,10 +108,10 @@ int run_benchmarks(const propr::config::RuntimeConfig& cfg) {
   }
 
   // 3. Full end-to-end 100k-tick pipeline per strategy (RiskEngine + HMAC + SQLite + Sim)
-  auto ticks = propr::app::SimRunner::make_synthetic_ticks(100'000, 7);
+  auto ticks = quicktrade::app::SimRunner::make_synthetic_ticks(100'000, 7);
   for (const auto& s : cfg.strategies) {
     const auto t0 = Clock::now();
-    propr::app::SimRunner runner(
+    quicktrade::app::SimRunner runner(
         cfg, {.strategy_name = s.name,
               .params_path = s.params_path,
               .journal_path = ":memory:",
@@ -213,8 +213,8 @@ int main(int argc, char** argv) {
   }
 
   if (hl_info_check) {
-#ifdef PROPR_HAS_HYPERLIQUID
-    return propr::venue::HyperliquidRunner::run_info_check(mainnet);
+#ifdef QUICKTRADE_HAS_HYPERLIQUID
+    return quicktrade::venue::HyperliquidRunner::run_info_check(mainnet);
 #else
     std::cerr << "Hyperliquid support was not compiled in (requires libcurl + OpenSSL).\n";
     return 2;
@@ -222,8 +222,8 @@ int main(int argc, char** argv) {
   }
 
   if (hl_ws_check) {
-#ifdef PROPR_HAS_HYPERLIQUID
-    return propr::venue::HyperliquidRunner::run_ws_check(mainnet, ws_seconds, asset);
+#ifdef QUICKTRADE_HAS_HYPERLIQUID
+    return quicktrade::venue::HyperliquidRunner::run_ws_check(mainnet, ws_seconds, asset);
 #else
     std::cerr << "Hyperliquid support was not compiled in (requires libcurl + OpenSSL).\n";
     return 2;
@@ -231,7 +231,7 @@ int main(int argc, char** argv) {
   }
 
   if (gen_ticks > 0) {
-    if (!propr::app::SimRunner::write_sample_csv(gen_ticks, sim_seed, gen_out)) {
+    if (!quicktrade::app::SimRunner::write_sample_csv(gen_ticks, sim_seed, gen_out)) {
       std::cerr << "failed to write sample CSV: " << gen_out << "\n";
       return 1;
     }
@@ -239,35 +239,35 @@ int main(int argc, char** argv) {
     return 0;
   }
 
-  propr::config::RuntimeConfig cfg;
+  quicktrade::config::RuntimeConfig cfg;
   try {
-    cfg = propr::config::load(config_path);
+    cfg = quicktrade::config::load(config_path);
   } catch (const std::exception& e) {
     std::cerr << "config error: " << e.what() << "\n";
     return 2;
   }
 
-  propr::log::init(cfg.paths.log_path);
+  quicktrade::log::init(cfg.paths.log_path);
   if (bench) return run_benchmarks(cfg);
 
   if (serve) {
-#ifdef PROPR_HAS_CONTROL
-    propr::control::ControlRunner::Config cc{
+#ifdef QUICKTRADE_HAS_CONTROL
+    quicktrade::control::ControlRunner::Config cc{
         .bind_addr = bind_addr,
         .port = port,
         .allow_mainnet = mainnet && allow_mainnet,
     };
-    propr::control::ControlRunner runner(std::move(cfg), std::move(cc));
+    quicktrade::control::ControlRunner runner(std::move(cfg), std::move(cc));
     return runner.run();
 #else
-    std::cerr << "Control server support was not compiled in (PROPR_ENABLE_CONTROL=OFF).\n";
+    std::cerr << "Control server support was not compiled in (QUICKTRADE_ENABLE_CONTROL=OFF).\n";
     return 2;
 #endif
   }
 
   if (live_hl) {
-#ifdef PROPR_HAS_HYPERLIQUID
-    propr::venue::HyperliquidRunner::Config hrc{
+#ifdef QUICKTRADE_HAS_HYPERLIQUID
+    quicktrade::venue::HyperliquidRunner::Config hrc{
         .mainnet = mainnet,
         .allow_mainnet = allow_mainnet,
         .dry_run = dry_run,
@@ -279,7 +279,7 @@ int main(int argc, char** argv) {
         .params_path = params_override,
         .journal_path = journal_path,
     };
-    propr::venue::HyperliquidRunner runner(std::move(cfg), std::move(hrc));
+    quicktrade::venue::HyperliquidRunner runner(std::move(cfg), std::move(hrc));
     return runner.run();
 #else
     std::cerr << "Hyperliquid support was not compiled in (requires libcurl + OpenSSL).\n";
@@ -287,13 +287,13 @@ int main(int argc, char** argv) {
 #endif
   }
 
-  propr::app::SimRunner::Config rc{
+  quicktrade::app::SimRunner::Config rc{
       .ticks = sim_ticks,
       .seed = sim_seed,
       .strategy_name = strategy_override,
       .params_path = params_override,
       .journal_path = journal_path.empty() ? ":memory:" : journal_path,
   };
-  propr::app::SimRunner runner(std::move(cfg), std::move(rc));
+  quicktrade::app::SimRunner runner(std::move(cfg), std::move(rc));
   return runner.run();
 }

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(propr_agent CXX)
+project(quicktrade CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -10,11 +10,11 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
-option(PROPR_WERROR "Treat warnings as errors" OFF)
-option(PROPR_NATIVE_ARCH "Enable -march=native in Release builds" ON)
-option(PROPR_LTO "Enable link-time optimization in Release builds" ON)
-option(PROPR_ENABLE_HYPERLIQUID "Build optional Hyperliquid Perps live OrderExecutor" ON)
-option(PROPR_ENABLE_CONTROL "Build optional local HTTP control plane and web dashboard" ON)
+option(QUICKTRADE_WERROR "Treat warnings as errors" OFF)
+option(QUICKTRADE_NATIVE_ARCH "Enable -march=native in Release builds" ON)
+option(QUICKTRADE_LTO "Enable link-time optimization in Release builds" ON)
+option(QUICKTRADE_ENABLE_HYPERLIQUID "Build optional Hyperliquid Perps live OrderExecutor" ON)
+option(QUICKTRADE_ENABLE_CONTROL "Build optional local HTTP control plane and web dashboard" ON)
 
 # --- Dependencies (zero network libraries required for the core system) ------
 
@@ -46,11 +46,11 @@ FetchContent_Declare(concurrentqueue
   GIT_SHALLOW ON)
 FetchContent_MakeAvailable(concurrentqueue)
 if(NOT TARGET unofficial::concurrentqueue::concurrentqueue)
-  add_library(_propr_concurrentqueue INTERFACE)
-  target_include_directories(_propr_concurrentqueue INTERFACE
+  add_library(_quicktrade_concurrentqueue INTERFACE)
+  target_include_directories(_quicktrade_concurrentqueue INTERFACE
     ${concurrentqueue_SOURCE_DIR})
   add_library(unofficial::concurrentqueue::concurrentqueue ALIAS
-    _propr_concurrentqueue)
+    _quicktrade_concurrentqueue)
 endif()
 
 # Apply strict warnings and optimization flags to all project targets (after FetchContent deps).
@@ -60,10 +60,10 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     -Wno-unused-parameter
     -Wno-missing-field-initializers
   )
-  if(PROPR_WERROR)
+  if(QUICKTRADE_WERROR)
     add_compile_options(-Werror)
   endif()
-  if(CMAKE_BUILD_TYPE STREQUAL "Release" AND PROPR_NATIVE_ARCH)
+  if(CMAKE_BUILD_TYPE STREQUAL "Release" AND QUICKTRADE_NATIVE_ARCH)
     add_compile_options(-O3 -march=native -fno-math-errno)
   endif()
   if(CMAKE_BUILD_TYPE STREQUAL "Debug")
@@ -72,15 +72,15 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   endif()
 endif()
 
-add_library(propr_iface INTERFACE)
-target_include_directories(propr_iface INTERFACE ${CMAKE_SOURCE_DIR}/include)
-target_link_libraries(propr_iface INTERFACE
+add_library(quicktrade_iface INTERFACE)
+target_include_directories(quicktrade_iface INTERFACE ${CMAKE_SOURCE_DIR}/include)
+target_link_libraries(quicktrade_iface INTERFACE
   nlohmann_json::nlohmann_json
   fmt::fmt
   unofficial::concurrentqueue::concurrentqueue
 )
 
-file(GLOB_RECURSE PROPR_CORE_SRC CONFIGURE_DEPENDS
+file(GLOB_RECURSE QUICKTRADE_CORE_SRC CONFIGURE_DEPENDS
   src/core/*.cpp
   src/account/*.cpp
   src/risk/*.cpp
@@ -95,10 +95,10 @@ file(GLOB_RECURSE PROPR_CORE_SRC CONFIGURE_DEPENDS
   strategies/*/*.cpp
 )
 
-add_library(propr_core STATIC ${PROPR_CORE_SRC})
-target_link_libraries(propr_core
+add_library(quicktrade_core STATIC ${QUICKTRADE_CORE_SRC})
+target_link_libraries(quicktrade_core
   PUBLIC
-    propr_iface
+    quicktrade_iface
     spdlog::spdlog
   PRIVATE
     yaml-cpp::yaml-cpp
@@ -106,27 +106,27 @@ target_link_libraries(propr_core
     unofficial::concurrentqueue::concurrentqueue
 )
 
-# Optional live exchange adapter (layered on top of propr_core; core remains zero-network-dep).
-set(PROPR_HYPERLIQUID_ENABLED OFF)
-if(PROPR_ENABLE_HYPERLIQUID)
+# Optional live exchange adapter (layered on top of quicktrade_core; core remains zero-network-dep).
+set(QUICKTRADE_HYPERLIQUID_ENABLED OFF)
+if(QUICKTRADE_ENABLE_HYPERLIQUID)
   find_package(CURL QUIET)
   find_package(OpenSSL QUIET)
   if(CURL_FOUND AND OpenSSL_FOUND)
-    file(GLOB PROPR_HYPERLIQUID_SRC CONFIGURE_DEPENDS src/venue/*.cpp)
-    if(PROPR_HYPERLIQUID_SRC)
-      add_library(propr_hyperliquid STATIC ${PROPR_HYPERLIQUID_SRC})
-      target_link_libraries(propr_hyperliquid
+    file(GLOB QUICKTRADE_HYPERLIQUID_SRC CONFIGURE_DEPENDS src/venue/*.cpp)
+    if(QUICKTRADE_HYPERLIQUID_SRC)
+      add_library(quicktrade_hyperliquid STATIC ${QUICKTRADE_HYPERLIQUID_SRC})
+      target_link_libraries(quicktrade_hyperliquid
         PUBLIC
-          propr_core
+          quicktrade_core
         PRIVATE
           CURL::libcurl
           OpenSSL::SSL
           OpenSSL::Crypto
       )
       if(WIN32)
-        target_link_libraries(propr_hyperliquid PRIVATE ws2_32 crypt32)
+        target_link_libraries(quicktrade_hyperliquid PRIVATE ws2_32 crypt32)
       endif()
-      set(PROPR_HYPERLIQUID_ENABLED ON)
+      set(QUICKTRADE_HYPERLIQUID_ENABLED ON)
       message(STATUS "Hyperliquid live OrderExecutor enabled (CURL + OpenSSL found)")
     endif()
   else()
@@ -135,17 +135,17 @@ if(PROPR_ENABLE_HYPERLIQUID)
 endif()
 
 # Optional local HTTP control plane + embedded one-click dashboard (zero extra dependencies).
-if(PROPR_ENABLE_CONTROL)
-  file(GLOB PROPR_CONTROL_SRC CONFIGURE_DEPENDS src/control/*.cpp)
-  if(PROPR_CONTROL_SRC)
-    add_library(propr_control STATIC ${PROPR_CONTROL_SRC})
-    target_link_libraries(propr_control PUBLIC propr_core)
-    if(TARGET propr_hyperliquid)
-      target_link_libraries(propr_control PRIVATE propr_hyperliquid)
-      target_compile_definitions(propr_control PRIVATE PROPR_HAS_HYPERLIQUID=1)
+if(QUICKTRADE_ENABLE_CONTROL)
+  file(GLOB QUICKTRADE_CONTROL_SRC CONFIGURE_DEPENDS src/control/*.cpp)
+  if(QUICKTRADE_CONTROL_SRC)
+    add_library(quicktrade_control STATIC ${QUICKTRADE_CONTROL_SRC})
+    target_link_libraries(quicktrade_control PUBLIC quicktrade_core)
+    if(TARGET quicktrade_hyperliquid)
+      target_link_libraries(quicktrade_control PRIVATE quicktrade_hyperliquid)
+      target_compile_definitions(quicktrade_control PRIVATE QUICKTRADE_HAS_HYPERLIQUID=1)
     endif()
     if(WIN32)
-      target_link_libraries(propr_control PRIVATE ws2_32)
+      target_link_libraries(quicktrade_control PRIVATE ws2_32)
     endif()
     message(STATUS "Local HTTP control plane enabled (--serve)")
   endif()
@@ -154,18 +154,18 @@ endif()
 add_subdirectory(app)
 add_subdirectory(backtest)
 
-if(CMAKE_BUILD_TYPE STREQUAL "Release" AND PROPR_LTO)
+if(CMAKE_BUILD_TYPE STREQUAL "Release" AND QUICKTRADE_LTO)
   include(CheckIPOSupported)
-  check_ipo_supported(RESULT PROPR_IPO_OK OUTPUT PROPR_IPO_ERR)
-  if(PROPR_IPO_OK)
-    set(PROPR_LTO_TARGETS propr_core propr_agent propr_backtest)
-    if(TARGET propr_hyperliquid)
-      list(APPEND PROPR_LTO_TARGETS propr_hyperliquid)
+  check_ipo_supported(RESULT QUICKTRADE_IPO_OK OUTPUT QUICKTRADE_IPO_ERR)
+  if(QUICKTRADE_IPO_OK)
+    set(QUICKTRADE_LTO_TARGETS quicktrade_core quicktrade_agent quicktrade_backtest)
+    if(TARGET quicktrade_hyperliquid)
+      list(APPEND QUICKTRADE_LTO_TARGETS quicktrade_hyperliquid)
     endif()
-    if(TARGET propr_control)
-      list(APPEND PROPR_LTO_TARGETS propr_control)
+    if(TARGET quicktrade_control)
+      list(APPEND QUICKTRADE_LTO_TARGETS quicktrade_control)
     endif()
-    set_target_properties(${PROPR_LTO_TARGETS}
+    set_target_properties(${QUICKTRADE_LTO_TARGETS}
       PROPERTIES INTERPROCEDURAL_OPTIMIZATION TRUE)
   endif()
 endif()

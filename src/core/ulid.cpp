@@ -1,10 +1,10 @@
-#include "propr/core/ulid.h"
+#include "quicktrade/core/ulid.h"
 
 #include <chrono>
 #include <cstring>
 #include <random>
 
-namespace propr::core {
+namespace quicktrade::core {
 
 namespace {
 constexpr char kCrockford[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -117,4 +117,4 @@ std::string Ulid::encode_(std::uint64_t ts_ms,
   return out;
 }
 
-}  // namespace propr::core
+}  // namespace quicktrade::core

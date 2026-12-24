@@ -1,11 +1,11 @@
-#include "propr/config/config.h"
+#include "quicktrade/config/config.h"
 
 #include <yaml-cpp/yaml.h>
 
 #include <cstdlib>
 #include <stdexcept>
 
-namespace propr::config {
+namespace quicktrade::config {
 
 namespace {
 template <typename T>
@@ -81,11 +81,11 @@ RuntimeConfig load(const std::string& path) {
   }
 
   cfg.hmac_secret = get_or<std::string>(root, "hmac_secret", std::string{});
-  if (const char* env = std::getenv("PROPR_HMAC_SECRET"); env && *env) {
+  if (const char* env = std::getenv("QUICKTRADE_HMAC_SECRET"); env && *env) {
     cfg.hmac_secret = env;
   }
 
   return cfg;
 }
 
-}  // namespace propr::config
+}  // namespace quicktrade::config

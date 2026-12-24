@@ -1,11 +1,11 @@
-#include "propr/schemas/sign.h"
+#include "quicktrade/schemas/sign.h"
 
 #include <charconv>
 #include <cstring>
 
-#include "propr/core/sha256.h"
+#include "quicktrade/core/sha256.h"
 
-namespace propr::schemas {
+namespace quicktrade::schemas {
 
 namespace {
 
@@ -125,4 +125,4 @@ bool verify(const v1::OrderCommandV1& cmd, std::string_view secret) {
   return diff == 0;
 }
 
-}  // namespace propr::schemas
+}  // namespace quicktrade::schemas

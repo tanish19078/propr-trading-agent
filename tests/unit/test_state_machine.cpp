@@ -1,9 +1,9 @@
 #include <gtest/gtest.h>
 
-#include "propr/app/state_machine.h"
+#include "quicktrade/app/state_machine.h"
 
-using propr::app::AppState;
-using propr::app::StateMachine;
+using quicktrade::app::AppState;
+using quicktrade::app::StateMachine;
 
 TEST(StateMachineTest, BeginsAtStarting) {
   StateMachine sm;

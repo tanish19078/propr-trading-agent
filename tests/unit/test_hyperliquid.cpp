@@ -5,26 +5,26 @@
 #include <vector>
 
 #include "fakes/fake_clock.h"
-#include "propr/account/account.h"
-#include "propr/account/challenge_rules.h"
-#include "propr/app/state_machine.h"
-#include "propr/core/decimal.h"
-#include "propr/core/ulid.h"
-#include "propr/exec/order_manager.h"
-#include "propr/persist/journal.h"
-#include "propr/risk/kill_switch.h"
-#include "propr/risk/leverage_cap.h"
-#include "propr/risk/rate_limiter.h"
-#include "propr/risk/risk_engine.h"
-#include "propr/risk/sizing_policy.h"
-#include "propr/venue/http_transport.h"
-#include "propr/venue/hyperliquid_crypto.h"
-#include "propr/venue/hyperliquid_executor.h"
+#include "quicktrade/account/account.h"
+#include "quicktrade/account/challenge_rules.h"
+#include "quicktrade/app/state_machine.h"
+#include "quicktrade/core/decimal.h"
+#include "quicktrade/core/ulid.h"
+#include "quicktrade/exec/order_manager.h"
+#include "quicktrade/persist/journal.h"
+#include "quicktrade/risk/kill_switch.h"
+#include "quicktrade/risk/leverage_cap.h"
+#include "quicktrade/risk/rate_limiter.h"
+#include "quicktrade/risk/risk_engine.h"
+#include "quicktrade/risk/sizing_policy.h"
+#include "quicktrade/venue/http_transport.h"
+#include "quicktrade/venue/hyperliquid_crypto.h"
+#include "quicktrade/venue/hyperliquid_executor.h"
 
 namespace {
 
-using namespace propr;
-using namespace propr::venue;
+using namespace quicktrade;
+using namespace quicktrade::venue;
 
 // Standard Foundry/Anvil Account #0 test key (publicly known, never used on mainnet).
 constexpr std::string_view kTestPrivKey =

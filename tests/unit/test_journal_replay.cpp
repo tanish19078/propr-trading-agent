@@ -4,15 +4,15 @@
 #include <filesystem>
 #include <string>
 
-#include "propr/persist/journal.h"
+#include "quicktrade/persist/journal.h"
 
 namespace fs = std::filesystem;
-using propr::persist::Journal;
-using propr::core::Money;
+using quicktrade::persist::Journal;
+using quicktrade::core::Money;
 
 namespace {
 std::string tmp_db() {
-  auto p = fs::temp_directory_path() / ("propr_test_" + std::to_string(std::rand()) + ".db");
+  auto p = fs::temp_directory_path() / ("quicktrade_test_" + std::to_string(std::rand()) + ".db");
   return p.string();
 }
 }  // namespace

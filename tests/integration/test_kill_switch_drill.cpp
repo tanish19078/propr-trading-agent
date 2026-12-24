@@ -10,21 +10,21 @@
 #include <filesystem>
 
 #include "fakes/fake_clock.h"
-#include "propr/account/account.h"
-#include "propr/account/challenge_rules.h"
-#include "propr/app/state_machine.h"
-#include "propr/core/event_bus.h"
-#include "propr/core/ulid.h"
-#include "propr/exec/order_manager.h"
-#include "propr/persist/journal.h"
-#include "propr/risk/kill_switch.h"
-#include "propr/sim/exchange_simulator.h"
+#include "quicktrade/account/account.h"
+#include "quicktrade/account/challenge_rules.h"
+#include "quicktrade/app/state_machine.h"
+#include "quicktrade/core/event_bus.h"
+#include "quicktrade/core/ulid.h"
+#include "quicktrade/exec/order_manager.h"
+#include "quicktrade/persist/journal.h"
+#include "quicktrade/risk/kill_switch.h"
+#include "quicktrade/sim/exchange_simulator.h"
 
 namespace fs = std::filesystem;
-using namespace propr;
+using namespace quicktrade;
 
 TEST(KillSwitchDrill, AdverseTickTripsAndFlatten) {
-  propr::test_support::FakeClock clock{0};
+  quicktrade::test_support::FakeClock clock{0};
   core::EventBus bus;
   core::Ulid ulid;
 

@@ -6,17 +6,17 @@
 #include <random>
 
 #include "fakes/fake_clock.h"
-#include "propr/account/account.h"
-#include "propr/app/state_machine.h"
-#include "propr/core/ulid.h"
-#include "propr/risk/sizing_policy.h"
-#include "propr/strategy/market_snapshot.h"
+#include "quicktrade/account/account.h"
+#include "quicktrade/app/state_machine.h"
+#include "quicktrade/core/ulid.h"
+#include "quicktrade/risk/sizing_policy.h"
+#include "quicktrade/strategy/market_snapshot.h"
 
-using propr::account::Account;
-using propr::core::Money;
-using propr::core::Ulid;
-using propr::core::usdc;
-using propr::risk::SizingPolicy;
+using quicktrade::account::Account;
+using quicktrade::core::Money;
+using quicktrade::core::Ulid;
+using quicktrade::core::usdc;
+using quicktrade::risk::SizingPolicy;
 
 TEST(Invariants, MaxRiskNeverExceedsAnyCap) {
   std::mt19937_64 rng(0xC0FFEE);
@@ -92,29 +92,29 @@ TEST(Invariants, UlidIsAlwaysLexSorted_UnderThreadContention) {
 }
 
 TEST(Invariants, BlindAndHaltedNeverAllowNewEntries) {
-  for (auto path : std::vector<std::vector<propr::app::AppState>>{
-           {propr::app::AppState::Reconciling, propr::app::AppState::Live,
-            propr::app::AppState::Blind},
-           {propr::app::AppState::Reconciling, propr::app::AppState::Halted},
-           {propr::app::AppState::Reconciling, propr::app::AppState::Live,
-            propr::app::AppState::Flattening},
+  for (auto path : std::vector<std::vector<quicktrade::app::AppState>>{
+           {quicktrade::app::AppState::Reconciling, quicktrade::app::AppState::Live,
+            quicktrade::app::AppState::Blind},
+           {quicktrade::app::AppState::Reconciling, quicktrade::app::AppState::Halted},
+           {quicktrade::app::AppState::Reconciling, quicktrade::app::AppState::Live,
+            quicktrade::app::AppState::Flattening},
        }) {
-    propr::app::StateMachine sm;
+    quicktrade::app::StateMachine sm;
     for (auto s : path) ASSERT_TRUE(sm.transition(s));
     EXPECT_FALSE(sm.allows_new_entries())
-        << "state=" << propr::app::to_string(sm.state());
+        << "state=" << quicktrade::app::to_string(sm.state());
   }
 }
 
 TEST(Invariants, PriceRingO1VarianceMatchesTwoPass) {
   std::mt19937_64 rng(0x51A75ULL);
-  propr::strategy::PriceRing ring(300);
+  quicktrade::strategy::PriceRing ring(300);
   double px = 60'000.0;
   for (int i = 0; i < 1200; ++i) {
     // Include regime drift so prices move far from origin (tests no cancellation).
     const double step = ((i / 300) % 2 == 0) ? 1.0005 : 0.9994;
     px *= step * (1.0 + (static_cast<double>(rng() % 201) - 100.0) * 1e-5);
-    ring.push(static_cast<propr::core::Price>(px * propr::core::kMicroPerUnit));
+    ring.push(static_cast<quicktrade::core::Price>(px * quicktrade::core::kMicroPerUnit));
     if (ring.size() >= 100 && (i % 17 == 0)) {
       const std::size_t w = 100;
       const auto sl = ring.span_last(w);
@@ -132,7 +132,7 @@ TEST(Invariants, PriceRingO1VarianceMatchesTwoPass) {
     }
   }
   // Constant series must produce exactly 0 variance.
-  propr::strategy::PriceRing flat(64);
+  quicktrade::strategy::PriceRing flat(64);
   for (int i = 0; i < 100; ++i) flat.push(95'000'000'000LL);
   EXPECT_EQ(flat.variance_last(50), 0.0);
   EXPECT_EQ(flat.stdev_last(50), 0.0);

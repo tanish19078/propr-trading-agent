@@ -8,10 +8,10 @@
 #include <string>
 
 #include "historical_feeder.h"
-#include "propr/app/sim_runner.h"
-#include "propr/config/config.h"
-#include "propr/core/clock.h"
-#include "propr/log/logger.h"
+#include "quicktrade/app/sim_runner.h"
+#include "quicktrade/config/config.h"
+#include "quicktrade/core/clock.h"
+#include "quicktrade/log/logger.h"
 
 int main(int argc, char** argv) {
   std::string strategy_name, params_path, data_path;
@@ -39,7 +39,7 @@ int main(int argc, char** argv) {
       std::error_code ec;
       std::filesystem::create_directories(parent, ec);
     }
-    if (!propr::app::SimRunner::write_sample_csv(gen_ticks, 0, gen_out)) {
+    if (!quicktrade::app::SimRunner::write_sample_csv(gen_ticks, 0, gen_out)) {
       std::cerr << "failed to write " << gen_out << "\n";
       return 1;
     }
@@ -48,21 +48,21 @@ int main(int argc, char** argv) {
   }
 
   if (strategy_name.empty() || data_path.empty()) {
-    std::cerr << "usage: propr_backtest --strategy NAME --params PATH --data CSV "
+    std::cerr << "usage: quicktrade_backtest --strategy NAME --params PATH --data CSV "
                  "[--config PATH] [--journal PATH]\n";
     return 2;
   }
 
-  auto cfg = propr::config::load(config_path);
-  propr::log::init(cfg.paths.log_path);
+  auto cfg = quicktrade::config::load(config_path);
+  quicktrade::log::init(cfg.paths.log_path);
 
-  propr::backtest::HistoricalFeeder feeder;
+  quicktrade::backtest::HistoricalFeeder feeder;
   if (!feeder.load(data_path)) {
     std::cerr << "failed to load " << data_path << "\n";
     return 1;
   }
 
-  propr::app::SimRunner runner(
+  quicktrade::app::SimRunner runner(
       std::move(cfg),
       {.strategy_name = strategy_name,
        .params_path = params_path,
@@ -108,7 +108,7 @@ int main(int argc, char** argv) {
       {"return_to_dd", s.return_to_dd()},
   };
 
-  propr::core::SystemClock wall;
+  quicktrade::core::SystemClock wall;
   std::error_code ec;
   std::filesystem::create_directories("logs", ec);
   const std::string out_path = "logs/backtest_" + std::to_string(wall.now_s()) + ".json";

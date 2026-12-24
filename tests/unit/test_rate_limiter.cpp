@@ -1,10 +1,10 @@
 #include <gtest/gtest.h>
 
 #include "fakes/fake_clock.h"
-#include "propr/risk/rate_limiter.h"
+#include "quicktrade/risk/rate_limiter.h"
 
-using propr::risk::RateLimiter;
-using propr::test_support::FakeClock;
+using quicktrade::risk::RateLimiter;
+using quicktrade::test_support::FakeClock;
 
 constexpr std::int64_t kNsPerSecond = 1'000'000'000LL;
 

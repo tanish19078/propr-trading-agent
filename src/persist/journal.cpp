@@ -1,13 +1,13 @@
-#include "propr/persist/journal.h"
+#include "quicktrade/persist/journal.h"
 
 #include <SQLiteCpp/SQLiteCpp.h>
 
 #include <filesystem>
 #include <stdexcept>
 
-#include "propr/persist/schema.h"
+#include "quicktrade/persist/schema.h"
 
-namespace propr::persist {
+namespace quicktrade::persist {
 
 namespace {
 void exec_reset(SQLite::Statement& q) {
@@ -282,4 +282,4 @@ std::optional<std::vector<std::uint8_t>> Journal::get_strategy_state(
   return std::vector<std::uint8_t>(data, data + size);
 }
 
-}  // namespace propr::persist
+}  // namespace quicktrade::persist

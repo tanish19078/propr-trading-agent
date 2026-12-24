@@ -1,10 +1,10 @@
-#include "propr/risk/risk_engine.h"
+#include "quicktrade/risk/risk_engine.h"
 
 #include <algorithm>
 
-#include "propr/schemas/sign.h"
+#include "quicktrade/schemas/sign.h"
 
-namespace propr::risk {
+namespace quicktrade::risk {
 
 namespace {
 using schemas::v1::IntentKindV1;
@@ -188,4 +188,4 @@ RiskDecisionV1 RiskEngine::evaluate(const IntentV1& intent) {
   return d;
 }
 
-}  // namespace propr::risk
+}  // namespace quicktrade::risk

@@ -11,14 +11,14 @@
 #include <vector>
 
 #include "fakes/fake_clock.h"
-#include "propr/core/event_bus.h"
-#include "propr/venue/hyperliquid_ws_feed.h"
-#include "propr/venue/ws_client.h"
+#include "quicktrade/core/event_bus.h"
+#include "quicktrade/venue/hyperliquid_ws_feed.h"
+#include "quicktrade/venue/ws_client.h"
 
 namespace {
 
-using namespace propr;
-using namespace propr::venue;
+using namespace quicktrade;
+using namespace quicktrade::venue;
 
 class MockWsTransport final : public WsTransport {
  public:

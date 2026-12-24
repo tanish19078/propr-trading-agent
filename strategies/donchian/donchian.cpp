@@ -10,9 +10,9 @@
 #include <string>
 #include <string_view>
 
-#include "propr/strategy/strategy.h"
+#include "quicktrade/strategy/strategy.h"
 
-namespace propr::strategy {
+namespace quicktrade::strategy {
 
 namespace {
 
@@ -160,4 +160,4 @@ std::unique_ptr<Strategy> make_donchian() {
   return std::make_unique<DonchianBreakout>();
 }
 
-}  // namespace propr::strategy
+}  // namespace quicktrade::strategy

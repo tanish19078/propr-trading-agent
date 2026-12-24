@@ -1,4 +1,4 @@
-#include "propr/venue/hyperliquid_crypto.h"
+#include "quicktrade/venue/hyperliquid_crypto.h"
 
 #include <openssl/bn.h>
 #include <openssl/crypto.h>
@@ -9,9 +9,9 @@
 #include <cstring>
 #include <memory>
 
-#include "propr/core/sha256.h"
+#include "quicktrade/core/sha256.h"
 
-namespace propr::venue {
+namespace quicktrade::venue {
 
 namespace {
 
@@ -702,4 +702,4 @@ std::string bytes_to_hex_0x(const std::uint8_t* data, std::size_t n) {
   return out;
 }
 
-}  // namespace propr::venue
+}  // namespace quicktrade::venue

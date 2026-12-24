@@ -1,4 +1,4 @@
-#include "propr/control/session_controller.h"
+#include "quicktrade/control/session_controller.h"
 
 #include <algorithm>
 #include <chrono>
@@ -6,37 +6,37 @@
 #include <string>
 #include <type_traits>
 
-#include "propr/account/account.h"
-#include "propr/account/challenge_rules.h"
-#include "propr/app/preflight.h"
-#include "propr/app/sim_runner.h"
-#include "propr/app/state_machine.h"
-#include "propr/core/clock.h"
-#include "propr/core/decimal.h"
-#include "propr/core/event_bus.h"
-#include "propr/core/sim_clock.h"
-#include "propr/core/ulid.h"
-#include "propr/exec/order_manager.h"
-#include "propr/log/logger.h"
-#include "propr/persist/journal.h"
-#include "propr/risk/kill_switch.h"
-#include "propr/risk/leverage_cap.h"
-#include "propr/risk/rate_limiter.h"
-#include "propr/risk/risk_engine.h"
-#include "propr/risk/sizing_policy.h"
-#include "propr/sim/exchange_simulator.h"
-#include "propr/strategy/market_snapshot.h"
-#include "propr/strategy/strategy.h"
+#include "quicktrade/account/account.h"
+#include "quicktrade/account/challenge_rules.h"
+#include "quicktrade/app/preflight.h"
+#include "quicktrade/app/sim_runner.h"
+#include "quicktrade/app/state_machine.h"
+#include "quicktrade/core/clock.h"
+#include "quicktrade/core/decimal.h"
+#include "quicktrade/core/event_bus.h"
+#include "quicktrade/core/sim_clock.h"
+#include "quicktrade/core/ulid.h"
+#include "quicktrade/exec/order_manager.h"
+#include "quicktrade/log/logger.h"
+#include "quicktrade/persist/journal.h"
+#include "quicktrade/risk/kill_switch.h"
+#include "quicktrade/risk/leverage_cap.h"
+#include "quicktrade/risk/rate_limiter.h"
+#include "quicktrade/risk/risk_engine.h"
+#include "quicktrade/risk/sizing_policy.h"
+#include "quicktrade/sim/exchange_simulator.h"
+#include "quicktrade/strategy/market_snapshot.h"
+#include "quicktrade/strategy/strategy.h"
 
-#ifdef PROPR_HAS_HYPERLIQUID
-#include "propr/venue/http_transport.h"
-#include "propr/venue/hyperliquid_crypto.h"
-#include "propr/venue/hyperliquid_executor.h"
-#include "propr/venue/hyperliquid_ws_feed.h"
-#include "propr/venue/ws_client.h"
+#ifdef QUICKTRADE_HAS_HYPERLIQUID
+#include "quicktrade/venue/http_transport.h"
+#include "quicktrade/venue/hyperliquid_crypto.h"
+#include "quicktrade/venue/hyperliquid_executor.h"
+#include "quicktrade/venue/hyperliquid_ws_feed.h"
+#include "quicktrade/venue/ws_client.h"
 #endif
 
-namespace propr::control {
+namespace quicktrade::control {
 
 namespace {
 
@@ -109,7 +109,7 @@ core::Result<bool> SessionController::start_session(const StartSessionRequest& r
     return core::make_error(
         core::Error::Code::StateError,
         "mainnet blocked: restart server with --mainnet --i-understand-mainnet or "
-        "PROPR_ALLOW_MAINNET=1");
+        "QUICKTRADE_ALLOW_MAINNET=1");
   }
 
   const std::string params_path = resolve_params_path_(req.strategy);
@@ -121,7 +121,7 @@ core::Result<bool> SessionController::start_session(const StartSessionRequest& r
 
   std::string priv_hex;
   if (req.mode == "hyperliquid") {
-#ifdef PROPR_HAS_HYPERLIQUID
+#ifdef QUICKTRADE_HAS_HYPERLIQUID
     priv_hex = env_or_empty("HYPERLIQUID_PRIVATE_KEY");
     if (priv_hex.empty()) {
       return core::make_error(
@@ -163,7 +163,7 @@ core::Result<bool> SessionController::start_session(const StartSessionRequest& r
   if (req.mode == "sim") {
     worker_ = std::thread([this, req, params_path] { run_sim_loop_(req, params_path); });
   } else {
-#ifdef PROPR_HAS_HYPERLIQUID
+#ifdef QUICKTRADE_HAS_HYPERLIQUID
     worker_ = std::thread([this, req, params_path, priv = std::move(priv_hex)]() mutable {
       run_hl_loop_(req, params_path, std::move(priv));
     });
@@ -398,7 +398,7 @@ void SessionController::run_sim_loop_(StartSessionRequest req, std::string param
   running_.store(false, std::memory_order_release);
 }
 
-#ifdef PROPR_HAS_HYPERLIQUID
+#ifdef QUICKTRADE_HAS_HYPERLIQUID
 void SessionController::run_hl_loop_(StartSessionRequest req,
                                      std::string params_path,
                                      std::string priv_hex) {
@@ -747,7 +747,7 @@ nlohmann::json SessionController::strategies_json() const {
   for (const auto& s : cfg_.strategies) {
     arr.push_back({{"name", s.name}, {"params_path", s.params_path}, {"enabled", s.enabled}});
   }
-#ifdef PROPR_HAS_HYPERLIQUID
+#ifdef QUICKTRADE_HAS_HYPERLIQUID
   const bool hl_compiled = true;
 #else
   const bool hl_compiled = false;
@@ -792,7 +792,7 @@ nlohmann::json SessionController::run_quick_benchmark() const {
 }
 
 nlohmann::json SessionController::run_hl_info_check() const {
-#ifdef PROPR_HAS_HYPERLIQUID
+#ifdef QUICKTRADE_HAS_HYPERLIQUID
   venue::CurlHttpTransport http;
   auto info = venue::HyperliquidExecutor::fetch_public_market_info(http, /*mainnet=*/false);
   if (!info.has_value()) {
@@ -879,4 +879,4 @@ HttpReply SessionController::handle_request(const HttpRequest& req,
   return HttpReply::error(404, "route not found: " + req.path);
 }
 
-}  // namespace propr::control
+}  // namespace quicktrade::control
