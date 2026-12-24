@@ -3,8 +3,11 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <map>
+#include <memory>
 #include <string>
 #include <type_traits>
+#include <unordered_map>
 
 #include "quicktrade/account/account.h"
 #include "quicktrade/account/challenge_rules.h"
@@ -47,6 +50,33 @@ std::string env_or_empty(const char* name) {
 
 double micro_to_usd(core::Money m) noexcept {
   return static_cast<double>(m) / static_cast<double>(core::kMicroPerUnit);
+}
+
+std::vector<std::string> resolve_assets(const StartSessionRequest& req) {
+  std::vector<std::string> out;
+  auto append_csv = [&](std::string_view csv) {
+    for (auto& sym : app::SimRunner::parse_asset_list(csv)) {
+      if (std::find(out.begin(), out.end(), sym) == out.end()) {
+        out.push_back(std::move(sym));
+      }
+    }
+  };
+  if (!req.assets.empty()) {
+    for (const auto& a : req.assets) append_csv(a);
+  } else {
+    append_csv(req.asset);
+  }
+  if (out.empty()) out.push_back("BTC");
+  return out;
+}
+
+std::string join_csv(const std::vector<std::string>& items) {
+  std::string out;
+  for (std::size_t i = 0; i < items.size(); ++i) {
+    if (i > 0) out.push_back(',');
+    out.append(items[i]);
+  }
+  return out;
 }
 
 }  // namespace
@@ -139,16 +169,22 @@ core::Result<bool> SessionController::start_session(const StartSessionRequest& r
 #endif
   }
 
+  const auto coins = resolve_assets(req);
+  const std::string coins_csv = join_csv(coins);
+  const int n_ticks = std::clamp(req.ticks, 100, 100000);
+
   {
     std::lock_guard<std::mutex> sl(state_mu_);
     tel_ = Telemetry{};
     tel_.mode = req.mode;
     tel_.strategy = probe->name();
-    tel_.asset = req.asset.empty() ? "BTC" : req.asset;
+    tel_.asset = coins_csv;
+    tel_.assets = coins;
     tel_.dry_run = req.dry_run;
     tel_.mainnet = req.mainnet;
     tel_.app_state = "STARTING";
-    tel_.total_ticks = (req.mode == "sim") ? static_cast<std::uint64_t>(std::clamp(req.ticks, 100, 100000)) : 0;
+    tel_.total_ticks =
+        (req.mode == "sim") ? static_cast<std::uint64_t>(n_ticks) * coins.size() : 0;
   }
 
   stop_req_.store(false, std::memory_order_release);
@@ -156,7 +192,7 @@ core::Result<bool> SessionController::start_session(const StartSessionRequest& r
   running_.store(true, std::memory_order_release);
 
   push_event_("info", "Starting " + req.mode + " session (" + probe->name() + " on " +
-                          (req.asset.empty() ? "BTC" : req.asset) +
+                          coins_csv +
                           (req.mode == "hyperliquid" ? (req.dry_run ? ", DRY-RUN" : ", LIVE") : "") +
                           ")");
 
@@ -192,10 +228,11 @@ void SessionController::kill_and_flatten(std::string reason) {
 }
 
 void SessionController::run_sim_loop_(StartSessionRequest req, std::string params_path) {
+  const auto coins = resolve_assets(req);
   const int n_ticks = std::clamp(req.ticks, 100, 100000);
-  const int batch_sz = std::clamp(req.ticks_per_step, 1, 2000);
+  const int batch_sz = std::clamp(req.ticks_per_step, 1, 2000) * static_cast<int>(coins.size());
   const int delay_ms = std::clamp(req.step_delay_ms, 0, 1000);
-  auto ticks = app::SimRunner::make_synthetic_ticks(n_ticks, req.seed);
+  auto ticks = app::SimRunner::make_multi_asset_ticks(n_ticks, req.seed, coins);
 
   const core::Nanos start_ns = ticks.front().at_ns;
   core::SimClock clock{start_ns};
@@ -255,14 +292,24 @@ void SessionController::run_sim_loop_(StartSessionRequest req, std::string param
   engine.set_daily_snapshot(account.equity());
   exec::OrderManager order_manager(simulator, journal, sm, clock, secret);
 
-  auto strategy = strategy::load_strategy(req.strategy, params_path);
-  if (!strategy) {
-    sm.transition(app::AppState::Halted);
-    std::lock_guard<std::mutex> sl(state_mu_);
-    tel_.app_state = "HALTED";
-    tel_.error_msg = "failed to load strategy";
-    running_.store(false, std::memory_order_release);
-    return;
+  std::unordered_map<std::string, std::unique_ptr<strategy::Strategy>> strategies;
+  for (const auto& coin : coins) {
+    auto s = strategy::load_strategy(req.strategy, params_path, coin);
+    if (!s) {
+      sm.transition(app::AppState::Halted);
+      std::lock_guard<std::mutex> sl(state_mu_);
+      tel_.app_state = "HALTED";
+      tel_.error_msg = "failed to load strategy for " + coin;
+      running_.store(false, std::memory_order_release);
+      return;
+    }
+    strategies.emplace(coin, std::move(s));
+  }
+
+  std::map<std::string, core::Price> latest_prices;
+  for (const auto& t : ticks) {
+    if (latest_prices.size() == coins.size()) break;
+    latest_prices.try_emplace(t.base, t.mark_micro);
   }
 
   sm.transition(app::AppState::Live);
@@ -273,9 +320,11 @@ void SessionController::run_sim_loop_(StartSessionRequest req, std::string param
     tel_.equity_micro = account.equity();
     tel_.balance_micro = account.balance();
     tel_.hwm_micro = account.high_water_mark();
+    tel_.asset_prices_micro = latest_prices;
     record_equity_point_(0, account.equity(), ticks.front().mark_micro);
   }
-  push_event_("ok", "Sim session LIVE ($" + core::format_money_micro(account.equity()) + ")");
+  push_event_("ok", "Sim session LIVE (" + join_csv(coins) + ", $" +
+                        core::format_money_micro(account.equity()) + ")");
 
   strategy::MarketSnapshot snap;
   std::int64_t next_day_ns = core::Clock::next_utc_midnight_ns(start_ns);
@@ -284,6 +333,8 @@ void SessionController::run_sim_loop_(StartSessionRequest req, std::string param
   auto publish_telemetry = [&](std::size_t idx, core::Price last_px) {
     const auto asnap = account.snapshot();
     const auto positions = account.open_positions();
+    const core::Price primary_px =
+        latest_prices.count(coins.front()) ? latest_prices[coins.front()] : last_px;
     std::lock_guard<std::mutex> sl(state_mu_);
     tel_.app_state = app::to_string(sm.state());
     tel_.kill_switch_armed = kill.armed();
@@ -299,13 +350,14 @@ void SessionController::run_sim_loop_(StartSessionRequest req, std::string param
     tel_.balance_micro = asnap.balance;
     tel_.hwm_micro = asnap.high_water_mark;
     tel_.max_dd_micro = simulator.max_drawdown();
-    tel_.last_price_micro = last_px;
+    tel_.last_price_micro = primary_px;
+    tel_.asset_prices_micro = latest_prices;
     tel_.open_positions.clear();
     for (const auto& p : positions) {
       tel_.open_positions.push_back({p.asset.base, std::string(core::to_string(p.side)),
                                      p.quantity, p.entry_price, p.mark_price, p.unrealized_pnl});
     }
-    record_equity_point_(idx, asnap.equity, last_px);
+    record_equity_point_(idx, asnap.equity, primary_px);
   };
 
   std::size_t idx = 0;
@@ -332,15 +384,20 @@ void SessionController::run_sim_loop_(StartSessionRequest req, std::string param
               [&](auto&& e) {
                 using T = std::decay_t<decltype(e)>;
                 if constexpr (std::is_same_v<T, schemas::v1::FillV1>) {
-                  strategy->on_fill(e);
+                  if (const auto sit = strategies.find(e.asset_base); sit != strategies.end()) {
+                    sit->second->on_fill(e);
+                  }
                 } else if constexpr (std::is_same_v<T, schemas::v1::PositionUpdateV1>) {
-                  strategy->on_position(e);
+                  if (const auto sit = strategies.find(e.asset_base); sit != strategies.end()) {
+                    sit->second->on_position(e);
+                  }
                 }
               },
               ev);
         });
       }
 
+      latest_prices[t.base] = t.mark_micro;
       auto& st = snap.asset(t.base);
       st.push(t.mark_micro, t.at_ns);
       st.bid = t.mark_micro;
@@ -370,8 +427,9 @@ void SessionController::run_sim_loop_(StartSessionRequest req, std::string param
         break;
       }
 
-      if (m.open_positions == 0) {
-        if (auto intent = strategy->on_market(snap)) {
+      const auto sit = strategies.find(t.base);
+      if (sit != strategies.end() && !account.has_open_position(t.base)) {
+        if (auto intent = sit->second->on_market(snap)) {
           if (intent->intent_uuid.empty()) intent->intent_uuid = ulid.next();
           auto d = engine.evaluate(*intent);
           if (d.outcome != schemas::v1::RiskOutcomeV1::Reject && d.command.has_value()) {
@@ -391,7 +449,9 @@ void SessionController::run_sim_loop_(StartSessionRequest req, std::string param
   }
 
   journal.commit_batch();
-  strategy->on_shutdown();
+  for (auto& [_, strat] : strategies) {
+    strat->on_shutdown();
+  }
   publish_telemetry(idx, ticks[idx > 0 ? idx - 1 : 0].mark_micro);
   push_event_("info", "Sim session finished (" + std::to_string(idx) + " ticks, state=" +
                           app::to_string(sm.state()) + ")");
@@ -453,7 +513,7 @@ void SessionController::run_hl_loop_(StartSessionRequest req,
     return;
   }
 
-  const std::string asset = req.asset.empty() ? "BTC" : req.asset;
+  const auto coins = resolve_assets(req);
   bool shadow_eq = false;
   if (account.equity() <= 0 && req.dry_run) {
     shadow_eq = true;
@@ -495,30 +555,58 @@ void SessionController::run_hl_loop_(StartSessionRequest req,
 
   persist::Journal journal(req.dry_run ? ":memory:" : cfg_.paths.journal_path);
   exec::OrderManager order_manager(exec, journal, sm, clock, secret);
-  auto strategy = strategy::load_strategy(req.strategy, params_path);
+
+  std::unordered_map<std::string, std::unique_ptr<strategy::Strategy>> strategies;
+  bool all_strategies_loaded = true;
+  for (const auto& coin : coins) {
+    auto s = strategy::load_strategy(req.strategy, params_path, coin);
+    if (!s) {
+      all_strategies_loaded = false;
+      break;
+    }
+    strategies.emplace(coin, std::move(s));
+  }
 
   app::Preflight preflight;
-  preflight.add("asset_in_meta", [&] { return exec.asset_meta(asset).has_value(); });
+  std::string missing_coin;
+  preflight.add("assets_in_meta", [&] {
+    for (const auto& coin : coins) {
+      if (!exec.asset_meta(coin).has_value()) {
+        missing_coin = coin;
+        return false;
+      }
+    }
+    return true;
+  });
   preflight.add("equity_positive", [&] { return account.equity() > 0; });
-  preflight.add("strategy_loaded", [&] { return strategy != nullptr; });
+  preflight.add("strategies_loaded", [&] { return all_strategies_loaded && !strategies.empty(); });
   if (auto fail = preflight.run()) {
     sm.transition(app::AppState::Halted);
-    push_event_("error", "Preflight failed: " + fail->gate);
+    const std::string detail = missing_coin.empty() ? fail->gate : (fail->gate + " (" + missing_coin + ")");
+    push_event_("error", "Preflight failed: " + detail);
     std::lock_guard<std::mutex> sl(state_mu_);
     tel_.app_state = "HALTED";
-    tel_.error_msg = "preflight failed: " + fail->gate;
+    tel_.error_msg = "preflight failed: " + detail;
     running_.store(false, std::memory_order_release);
     return;
   }
 
   sm.transition(app::AppState::Live);
-  core::Price last_px = 0;
-  if (const auto it = init_mids->find(asset); it != init_mids->end()) last_px = it->second;
+  std::map<std::string, core::Price> latest_prices;
+  for (const auto& coin : coins) {
+    if (const auto it = init_mids->find(coin); it != init_mids->end()) {
+      latest_prices[coin] = it->second;
+    }
+  }
+  core::Price last_px =
+      latest_prices.count(coins.front()) ? latest_prices[coins.front()] : 0;
 
   auto sync_tel = [&](std::uint64_t ticks_cnt, bool ws_up, std::uint64_t reconnects,
                       int orders_sent, int fills_cnt) {
     const auto asnap = account.snapshot();
     const auto positions = account.open_positions();
+    const core::Price primary_px =
+        latest_prices.count(coins.front()) ? latest_prices[coins.front()] : last_px;
     std::lock_guard<std::mutex> sl(state_mu_);
     tel_.app_state = app::to_string(sm.state());
     tel_.kill_switch_armed = kill.armed();
@@ -533,25 +621,26 @@ void SessionController::run_hl_loop_(StartSessionRequest req,
     tel_.balance_micro = asnap.balance;
     tel_.hwm_micro = asnap.high_water_mark;
     tel_.max_dd_micro = std::max(tel_.max_dd_micro, asnap.high_water_mark - asnap.equity);
-    tel_.last_price_micro = last_px;
+    tel_.last_price_micro = primary_px;
+    tel_.asset_prices_micro = latest_prices;
     tel_.open_positions.clear();
     for (const auto& p : positions) {
       tel_.open_positions.push_back({p.asset.base, std::string(core::to_string(p.side)),
                                      p.quantity, p.entry_price, p.mark_price, p.unrealized_pnl});
     }
-    record_equity_point_(ticks_cnt, asnap.equity, last_px);
+    record_equity_point_(ticks_cnt, asnap.equity, primary_px);
   };
 
   sync_tel(0, false, 0, 0, 0);
   push_event_("ok", "Hyperliquid LIVE (" + std::string(req.mainnet ? "MAINNET" : "TESTNET") +
-                        (req.dry_run ? " DRY-RUN" : "") + ", equity=$" +
+                        (req.dry_run ? " DRY-RUN" : "") + ", " + join_csv(coins) + ", equity=$" +
                         core::format_money_micro(account.equity()) + ")");
 
   venue::TlsWsTransport ws;
   core::EventBus bus;
   venue::HyperliquidWsConfig wcfg;
   wcfg.mainnet = req.mainnet;
-  wcfg.asset_filter = asset;
+  wcfg.asset_filters = coins;
   wcfg.user_address = exec.user_address();
   venue::HyperliquidWsFeed feed(wcfg, ws, bus, clock);
   feed.start();
@@ -600,17 +689,20 @@ void SessionController::run_hl_loop_(StartSessionRequest req,
                   }
                 } else if constexpr (std::is_same_v<T, schemas::v1::FillV1>) {
                   ++fills_cnt;
-                  strategy->on_fill(e);
+                  if (const auto sit = strategies.find(e.asset_base); sit != strategies.end()) {
+                    sit->second->on_fill(e);
+                  }
                   need_reconcile = true;
                   push_event_("ok", "Fill: " + e.side + " " + e.asset_base + " " +
                                         core::format_qty_nano(e.quantity_nano) + " @ $" +
                                         core::format_price_micro(e.price_micro));
                 } else if constexpr (std::is_same_v<T, schemas::v1::TickV1>) {
-                  if (e.base == asset) {
-                    last_px = e.mark_micro;
+                  if (const auto sit = strategies.find(e.base); sit != strategies.end()) {
+                    latest_prices[e.base] = e.mark_micro;
+                    if (e.base == coins.front()) last_px = e.mark_micro;
                     last_tick_ns = e.at_ns;
                     ++ticks_cnt;
-                    auto& st = snap.asset(asset);
+                    auto& st = snap.asset(e.base);
                     st.push(e.mark_micro, e.at_ns);
                     st.bid = e.mark_micro;
                     st.ask = e.mark_micro;
@@ -628,15 +720,15 @@ void SessionController::run_hl_loop_(StartSessionRequest req,
                       next_day_ns = core::Clock::next_utc_midnight_ns(e.at_ns);
                     }
 
-                    if (sm.allows_new_entries() && !account.has_open_position(asset)) {
-                      if (auto intent = strategy->on_market(snap)) {
+                    if (sm.allows_new_entries() && !account.has_open_position(e.base)) {
+                      if (auto intent = sit->second->on_market(snap)) {
                         if (intent->intent_uuid.empty()) intent->intent_uuid = ulid.next();
                         auto d = engine.evaluate(*intent);
                         if (d.outcome != schemas::v1::RiskOutcomeV1::Reject &&
                             d.command.has_value()) {
                           ++orders_sent;
                           const auto rep = order_manager.execute(*d.command);
-                          push_event_("info", "Order submitted (" + rep.detail + ")");
+                          push_event_("info", "Order submitted " + e.base + " (" + rep.detail + ")");
                           need_reconcile = true;
                         }
                       }
@@ -677,7 +769,9 @@ void SessionController::run_hl_loop_(StartSessionRequest req,
   }
 
   feed.stop();
-  strategy->on_shutdown();
+  for (auto& [_, strat] : strategies) {
+    strat->on_shutdown();
+  }
   sync_tel(ticks_cnt, false, feed.reconnects(), orders_sent, fills_cnt);
   push_event_("info", "Hyperliquid session stopped (state=" +
                           std::string(app::to_string(sm.state())) + ")");
@@ -706,12 +800,18 @@ nlohmann::json SessionController::status_json() const {
   for (const auto& e : tel_.recent_events) {
     evs.push_back({{"ts", e.ts_s}, {"level", e.level}, {"msg", e.msg}});
   }
+  nlohmann::json px_map = nlohmann::json::object();
+  for (const auto& [sym, px] : tel_.asset_prices_micro) {
+    px_map[sym] = micro_to_usd(px);
+  }
   return {
       {"ok", true},
       {"running", running_.load(std::memory_order_acquire)},
       {"mode", tel_.mode},
       {"strategy", tel_.strategy},
       {"asset", tel_.asset},
+      {"assets", tel_.assets},
+      {"asset_prices", std::move(px_map)},
       {"dry_run", tel_.dry_run},
       {"mainnet", tel_.mainnet},
       {"mainnet_allowed", allow_mainnet_},
@@ -851,6 +951,11 @@ HttpReply SessionController::handle_request(const HttpRequest& req,
         sreq.mode = j.value("mode", sreq.mode);
         sreq.strategy = j.value("strategy", sreq.strategy);
         sreq.asset = j.value("asset", sreq.asset);
+        if (j.contains("assets") && j["assets"].is_array()) {
+          for (const auto& item : j["assets"]) {
+            if (item.is_string()) sreq.assets.push_back(item.get<std::string>());
+          }
+        }
         sreq.dry_run = j.value("dry_run", sreq.dry_run);
         sreq.mainnet = j.value("mainnet", sreq.mainnet);
         sreq.ticks = j.value("ticks", sreq.ticks);

@@ -88,8 +88,8 @@ inline constexpr std::string_view kDashboardHtml = R"QUICKTRADE_HTML(<!doctype h
         </select>
       </div>
       <div class="field">
-        <label>Asset</label>
-        <input id="inp-asset" type="text" value="BTC" style="width:90px;min-width:80px">
+        <label>Assets (CSV)</label>
+        <input id="inp-asset" type="text" value="BTC,ETH,SOL" style="width:140px;min-width:120px">
       </div>
       <div class="field">
         <label>Sim Ticks</label>
@@ -101,6 +101,7 @@ inline constexpr std::string_view kDashboardHtml = R"QUICKTRADE_HTML(<!doctype h
       <button class="btn-util" onclick="doBench()">50k Bench</button>
       <button class="btn-util" onclick="doHlCheck()">Testnet Ping</button>
     </div>
+    <div id="ticker-strip" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px"></div>
     <div id="banner" class="msg" style="margin-top:8px"></div>
   </div>
 
@@ -211,6 +212,9 @@ function renderStatus(s){
   pnlEl.className='k-sub '+(pnl>0?'ok':(pnl<0?'bad':''));
   $('k-px').textContent=s.last_price_usd>0?fmtUsd(s.last_price_usd):'—';
   $('k-ticks').textContent='Ticks: '+s.ticks+(s.total_ticks>0?' / '+s.total_ticks:'');
+  const ts=$('ticker-strip');
+  const pxEntries=Object.entries(s.asset_prices||{});
+  ts.innerHTML=pxEntries.map(([sym,px])=>`<span class="pill"><strong>${sym}</strong>&nbsp;${fmtUsd(px,px<10?4:2)}</span>`).join('');
   $('k-trades').textContent=s.fills+' fills';
   $('k-wl').textContent=`W/L: ${s.wins}/${s.losses} · BE locks: ${s.breakeven_moves}`;
   $('k-hwm').textContent=fmtUsd(s.hwm_usd);

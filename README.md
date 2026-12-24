@@ -16,7 +16,7 @@ MarketTicks -> Strategy -> RiskEngine -> HMAC-SHA256 OrderCommandV1 -> OrderMana
 - **Fixed-point arithmetic (`int64_t` / `__int128`)**: micro-USDC (`1e-6`) money/prices and nano-base (`1e-9`) quantities with fast 64-bit `core::notional()` and exact `__int128` fallback — zero floating-point drift on PnL, sizing, or equity.
 - **Single equity formula**: `equity = balance + total_unrealized_pnl + isolated_position_margin`.
 - **Survival-first risk core**: `StateMachine` (`STARTING -> RECONCILING -> LIVE <-> BLIND -> FLATTENING -> HALTED`), fee/slippage-aware headroom `SizingPolicy` (`round_trip_cost_bps`), total-exposure `LeverageCap`, single-position-per-asset guard, dual-bucket `RateLimiter` (`normal` vs `reserved`), `KillSwitch`, hardware SHA-NI / key-cached HMAC signing (`sign_in_place`), and batched prepared-statement SQLite WAL `Journal`.
-- **Unified simulator**: `ExchangeSimulator` models longs, shorts, conservative stop-loss / take-profit brackets, optional monotonic fee-covered breakeven promotion (`breakeven_trigger_r_bps`, default `2.0R`) and trailing stops (`trail_distance_r_bps`), fees, slippage, loss-streak telemetry, and adversarial fault injection (`429`, partial fills, dropped/duplicated/stale snapshots, fill latency).
+- **Unified simulator & multi-asset portfolios**: `ExchangeSimulator` and `SimRunner` model multi-asset interleaved portfolios (`--assets BTC,ETH,SOL`) with per-coin strategy instances under shared account equity/headroom/leverage limits, longs & shorts, conservative stop-loss / take-profit brackets, optional monotonic fee-covered breakeven promotion (`breakeven_trigger_r_bps`, default `2.0R`) and trailing stops (`trail_distance_r_bps`), fees, slippage, loss-streak telemetry, and adversarial fault injection (`429`, partial fills, dropped/duplicated/stale snapshots, fill latency).
 
 ## Repository Structure
 
@@ -56,7 +56,7 @@ All strategies run over an O(1) prefix-sum mirrored `PriceRing` with exact `__in
 
 ## Benchmarks
 
-Measured with `./build/apps/agent/quicktrade_agent --bench` (Release `-O3 -march=native` + LTO, full RiskEngine + HMAC + SQLite WAL + ExchangeSimulator pipeline; **95/95 CTest passing**):
+Measured with `./build/apps/agent/quicktrade_agent --bench` (Release `-O3 -march=native` + LTO, full RiskEngine + HMAC + SQLite WAL + ExchangeSimulator pipeline; **98/98 CTest passing**):
 
 | Benchmark | Measured |
 |---|---|
@@ -90,7 +90,7 @@ Convenience shortcuts via [Makefile](Makefile) (`make test`, `make bench`, `make
 
 ## One-Click Web Control Terminal (`--serve`)
 
-Launch the embedded local web dashboard (zero npm/Node/Python build steps, loopback-only `127.0.0.1:8080` by default) with one-click start/stop, strategy & mode selector (`Offline Simulator` or `Hyperliquid Testnet WS`), live SVG equity curve, open positions, live event stream, on-demand 50k benchmark, Testnet ping, and an **Emergency KILL & FLATTEN** button:
+Launch the embedded local web dashboard (zero npm/Node/Python build steps, loopback-only `127.0.0.1:8080` by default) with one-click start/stop, strategy & mode selector (`Offline Simulator` or `Hyperliquid Testnet WS`), multi-asset portfolio input (`BTC,ETH,SOL`) with live per-coin ticker strip, live SVG equity curve, open positions, live event stream, on-demand 50k benchmark, Testnet ping, and an **Emergency KILL & FLATTEN** button:
 
 ```powershell
 # Windows (PowerShell): builds if needed, launches server, and opens browser
@@ -110,8 +110,9 @@ Launch the embedded local web dashboard (zero npm/Node/Python build steps, loopb
 # Hot-path microbenchmarks + 100k-tick end-to-end throughput per strategy
 ./build/apps/agent/quicktrade_agent --bench
 
-# Synthetic simulator session
+# Synthetic simulator session (single-asset or multi-asset portfolio)
 ./build/apps/agent/quicktrade_agent --sim --ticks 3000 --seed 7 --strategy adaptive
+./build/apps/agent/quicktrade_agent --sim --assets BTC,ETH,SOL --ticks 1200 --seed 7 --strategy adaptive
 
 # Generate deterministic CSV and backtest through the full risk + executor stack
 ./build/apps/backtest/quicktrade_backtest --gen-sample 10000 data/sample_btc.csv
@@ -140,17 +141,17 @@ Launch the embedded local web dashboard (zero npm/Node/Python build steps, loopb
 ```bash
 # 1. Read-only Hyperliquid Testnet REST & WebSocket smoke checks (no key required)
 ./build/apps/agent/quicktrade_agent --hl-info-check
-./build/apps/agent/quicktrade_agent --hl-ws-check --asset BTC
+./build/apps/agent/quicktrade_agent --hl-ws-check --assets BTC,ETH,SOL
 
-# 2. Testnet dry-run: live WebSocket market data + account reconcile + full EIP-712 signing, zero POST /exchange
+# 2. Testnet dry-run: live multi-asset WebSocket feed + account reconcile + full EIP-712 signing, zero POST /exchange
 export HYPERLIQUID_PRIVATE_KEY="0x..."
-./build/apps/agent/quicktrade_agent --live-hl --dry-run --asset BTC --strategy adaptive
+./build/apps/agent/quicktrade_agent --live-hl --dry-run --assets BTC,ETH,SOL --strategy adaptive
 
 # 3. Live Hyperliquid Testnet session (WebSocket default; pass --rest-only for REST polling fallback)
-./build/apps/agent/quicktrade_agent --live-hl --asset BTC --strategy adaptive
+./build/apps/agent/quicktrade_agent --live-hl --assets BTC,ETH,SOL --strategy adaptive
 
 # 4. Mainnet (blocked unless explicitly opted in with both flags)
-./build/apps/agent/quicktrade_agent --live-hl --mainnet --i-understand-mainnet --asset BTC
+./build/apps/agent/quicktrade_agent --live-hl --mainnet --i-understand-mainnet --assets BTC,ETH,SOL
 ```
 
 ### CLI Flags (`quicktrade_agent`)
@@ -170,7 +171,7 @@ export HYPERLIQUID_PRIVATE_KEY="0x..."
 | `--dry-run` | `false` | Run full live reconcile + EIP-712 signing without sending `POST /exchange` |
 | `--mainnet` | `false` | Target `https://api.hyperliquid.xyz` (requires `--i-understand-mainnet`) |
 | `--i-understand-mainnet` | `false` | Explicit safety opt-in paired with `--mainnet` |
-| `--asset COIN` | `BTC` | Perp symbol(s) for `--live-hl` / `--hl-ws-check` |
+| `--asset` / `--assets COINS` | `BTC` | Comma-separated perp symbol(s) for `--sim`, `--live-hl`, or `--hl-ws-check` (e.g. `BTC,ETH,SOL`) |
 | `--poll-ms N` | `2000` | REST poll interval in ms for `--rest-only` (clamped `>= 250`) |
 | `--max-polls N` | `0` | Exit after `N` ticks/polls (`0` = run until `SIGINT`/`SIGTERM` or kill-switch trip) |
 | `--strategy NAME` | config default | Override strategy (`adaptive`, `momentum`, `range_mr`, `donchian`, `ma_cross`) |

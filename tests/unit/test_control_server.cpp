@@ -185,6 +185,31 @@ TEST(ControlApiTest, StartsRunsKillsAndBenchmarksSimSession) {
   EXPECT_GT(bj["results"][0]["m_ticks_per_sec"].get<double>(), 0.0);
 }
 
+TEST(ControlApiTest, RunsMultiAssetPortfolioSimulationAndReportsPerCoinPrices) {
+  SessionController ctrl(make_test_config(), /*allow_mainnet=*/false);
+
+  const auto started = ctrl.handle_request(
+      {"POST", "/api/start", "",
+       R"({"mode":"sim","strategy":"adaptive","assets":["BTC","ETH","SOL"],"ticks":400,"ticks_per_step":100,"step_delay_ms":0})"},
+      kDashboardHtml);
+  ASSERT_EQ(started.status, 200);
+
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (ctrl.is_running() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  EXPECT_FALSE(ctrl.is_running());
+
+  const auto st = ctrl.status_json();
+  EXPECT_EQ(st["asset"].get<std::string>(), "BTC,ETH,SOL");
+  ASSERT_EQ(st["assets"].size(), 3u);
+  EXPECT_EQ(st["ticks"].get<std::uint64_t>(), 1200u);
+  ASSERT_TRUE(st["asset_prices"].is_object());
+  EXPECT_GT(st["asset_prices"]["BTC"].get<double>(), 1000.0);
+  EXPECT_GT(st["asset_prices"]["ETH"].get<double>(), 100.0);
+  EXPECT_GT(st["asset_prices"]["SOL"].get<double>(), 10.0);
+}
+
 TEST(ControlServerTest, RealLoopbackTcpRoundTripOnEphemeralPort) {
   SessionController ctrl(make_test_config(), /*allow_mainnet=*/false);
   LocalHttpServer server("127.0.0.1", 0, [&](const HttpRequest& req) {

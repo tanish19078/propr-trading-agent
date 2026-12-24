@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -21,12 +22,13 @@ namespace quicktrade::control {
 struct StartSessionRequest {
   std::string mode{"sim"};         // "sim" | "hyperliquid"
   std::string strategy{"adaptive"};
-  std::string asset{"BTC"};
+  std::string asset{"BTC"};        // single coin or comma-separated CSV (e.g. "BTC,ETH,SOL")
+  std::vector<std::string> assets; // optional explicit asset array (takes precedence when non-empty)
   bool dry_run{true};              // default safe dry-run in hyperliquid mode
   bool mainnet{false};             // blocked unless server launched with allow_mainnet
-  int ticks{5000};                 // sim mode total synthetic ticks
+  int ticks{5000};                 // sim mode synthetic ticks per asset
   std::uint64_t seed{7};           // sim mode RNG seed
-  int ticks_per_step{25};          // sim streaming batch size
+  int ticks_per_step{25};          // sim streaming batch size (bars per asset per step)
   int step_delay_ms{35};           // sim streaming delay between batches (0 = full speed)
 };
 
@@ -80,6 +82,8 @@ class SessionController {
     std::string mode{"idle"};
     std::string strategy{"adaptive"};
     std::string asset{"BTC"};
+    std::vector<std::string> assets{"BTC"};
+    std::map<std::string, core::Price> asset_prices_micro;
     bool dry_run{true};
     bool mainnet{false};
     std::string app_state{"IDLE"};
