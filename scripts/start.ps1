@@ -12,7 +12,7 @@ if (Test-Path "C:\msys64\ucrt64\bin") {
   $env:PATH = "C:\msys64\ucrt64\bin;C:\msys64\usr\bin;" + $env:PATH
 }
 
-$Bin = Join-Path $Root "build\app\quicktrade_agent.exe"
+$Bin = Join-Path $Root "build\apps\agent\quicktrade_agent.exe"
 if (-not (Test-Path $Bin)) {
   Write-Host "Building quicktrade_agent (Release)..."
   cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DQUICKTRADE_WERROR=ON

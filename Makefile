@@ -5,7 +5,7 @@ BUILD_DIR ?= build
 BUILD_TYPE ?= Release
 DATA ?= data/sample_btc.csv
 STRATEGY ?= adaptive
-PARAMS ?= strategies/$(STRATEGY)/params.yaml
+PARAMS ?= config/strategies/$(STRATEGY).yaml
 ASSET ?= BTC
 
 ifneq ($(strip $(VCPKG_ROOT)),)
@@ -13,7 +13,7 @@ ifneq ($(strip $(VCPKG_ROOT)),)
 endif
 
 configure:
-	cmake -B $(BUILD_DIR) -S . -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) -DQUICKTRADE_WERROR=ON $(CMAKE_TOOLCHAIN_ARG)
+	cmake -B $(BUILD_DIR) -S . -G Ninja -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) -DQUICKTRADE_WERROR=ON $(CMAKE_TOOLCHAIN_ARG)
 
 build: configure
 	cmake --build $(BUILD_DIR) -j
@@ -38,34 +38,34 @@ control-test: build
 	$(BUILD_DIR)/tests/test_control_server
 
 bench: build
-	$(BUILD_DIR)/app/quicktrade_agent --bench
+	$(BUILD_DIR)/apps/agent/quicktrade_agent --bench
 
 serve: build
-	$(BUILD_DIR)/app/quicktrade_agent --serve --port 8080
+	$(BUILD_DIR)/apps/agent/quicktrade_agent --serve --port 8080
 
 sim: build
-	$(BUILD_DIR)/app/quicktrade_agent --sim --ticks 3000 --seed 7 --strategy $(STRATEGY)
+	$(BUILD_DIR)/apps/agent/quicktrade_agent --sim --ticks 3000 --seed 7 --strategy $(STRATEGY)
 
 backtest: build
-	$(BUILD_DIR)/backtest/quicktrade_backtest \
+	$(BUILD_DIR)/apps/backtest/quicktrade_backtest \
 	  --strategy $(STRATEGY) \
 	  --params $(PARAMS) --data $(DATA)
 
 hl-info: build
-	$(BUILD_DIR)/app/quicktrade_agent --hl-info-check
+	$(BUILD_DIR)/apps/agent/quicktrade_agent --hl-info-check
 
 hl-ws: build
-	$(BUILD_DIR)/app/quicktrade_agent --hl-ws-check --asset $(ASSET)
+	$(BUILD_DIR)/apps/agent/quicktrade_agent --hl-ws-check --asset $(ASSET)
 
 hl-dry-run: build
-	$(BUILD_DIR)/app/quicktrade_agent --live-hl --dry-run --asset $(ASSET) --strategy $(STRATEGY)
+	$(BUILD_DIR)/apps/agent/quicktrade_agent --live-hl --dry-run --asset $(ASSET) --strategy $(STRATEGY)
 
 format:
-	find include src strategies tests app backtest \( -name '*.h' -o -name '*.cpp' \) \
+	find engine adapters apps tests \( -name '*.h' -o -name '*.cpp' \) \
 	  -print0 | xargs -0 clang-format -i
 
 tidy: build
-	find src include -name '*.cpp' -o -name '*.h' \
+	find engine adapters \( -name '*.cpp' -o -name '*.h' \) \
 	  | xargs clang-tidy -p $(BUILD_DIR)
 
 clean:

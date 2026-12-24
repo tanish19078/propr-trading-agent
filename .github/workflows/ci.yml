@@ -47,12 +47,12 @@ jobs:
 
       - name: Simulator & benchmark smoke (--sim / --bench)
         run: |
-          ./build/app/quicktrade_agent --sim --ticks 500 --seed 13
-          ./build/app/quicktrade_agent --bench
+          ./build/apps/agent/quicktrade_agent --sim --ticks 500 --seed 13
+          ./build/apps/agent/quicktrade_agent --bench
 
       - name: Backtest smoke on generated sample
         run: |
-          ./build/backtest/quicktrade_backtest --gen-sample 1000 data/sample_btc.csv
-          ./build/backtest/quicktrade_backtest \
+          ./build/apps/backtest/quicktrade_backtest --gen-sample 1000 data/sample_btc.csv
+          ./build/apps/backtest/quicktrade_backtest \
             --strategy adaptive \
-            --params strategies/adaptive/params.yaml --data data/sample_btc.csv
+            --params config/strategies/adaptive.yaml --data data/sample_btc.csv

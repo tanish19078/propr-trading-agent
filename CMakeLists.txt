@@ -73,7 +73,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 
 add_library(quicktrade_iface INTERFACE)
-target_include_directories(quicktrade_iface INTERFACE ${CMAKE_SOURCE_DIR}/include)
+target_include_directories(quicktrade_iface INTERFACE ${CMAKE_SOURCE_DIR}/engine/include)
 target_link_libraries(quicktrade_iface INTERFACE
   nlohmann_json::nlohmann_json
   fmt::fmt
@@ -81,18 +81,8 @@ target_link_libraries(quicktrade_iface INTERFACE
 )
 
 file(GLOB_RECURSE QUICKTRADE_CORE_SRC CONFIGURE_DEPENDS
-  src/core/*.cpp
-  src/account/*.cpp
-  src/risk/*.cpp
-  src/exec/*.cpp
-  src/strategy/*.cpp
-  src/persist/*.cpp
-  src/config/*.cpp
-  src/log/*.cpp
-  src/app/*.cpp
-  src/schemas/*.cpp
-  src/sim/*.cpp
-  strategies/*/*.cpp
+  engine/src/*.cpp
+  engine/strategies/*.cpp
 )
 
 add_library(quicktrade_core STATIC ${QUICKTRADE_CORE_SRC})
@@ -112,9 +102,11 @@ if(QUICKTRADE_ENABLE_HYPERLIQUID)
   find_package(CURL QUIET)
   find_package(OpenSSL QUIET)
   if(CURL_FOUND AND OpenSSL_FOUND)
-    file(GLOB QUICKTRADE_HYPERLIQUID_SRC CONFIGURE_DEPENDS src/venue/*.cpp)
+    file(GLOB QUICKTRADE_HYPERLIQUID_SRC CONFIGURE_DEPENDS adapters/hyperliquid/src/*.cpp)
     if(QUICKTRADE_HYPERLIQUID_SRC)
       add_library(quicktrade_hyperliquid STATIC ${QUICKTRADE_HYPERLIQUID_SRC})
+      target_include_directories(quicktrade_hyperliquid PUBLIC
+        ${CMAKE_SOURCE_DIR}/adapters/hyperliquid/include)
       target_link_libraries(quicktrade_hyperliquid
         PUBLIC
           quicktrade_core
@@ -136,9 +128,11 @@ endif()
 
 # Optional local HTTP control plane + embedded one-click dashboard (zero extra dependencies).
 if(QUICKTRADE_ENABLE_CONTROL)
-  file(GLOB QUICKTRADE_CONTROL_SRC CONFIGURE_DEPENDS src/control/*.cpp)
+  file(GLOB QUICKTRADE_CONTROL_SRC CONFIGURE_DEPENDS adapters/control/src/*.cpp)
   if(QUICKTRADE_CONTROL_SRC)
     add_library(quicktrade_control STATIC ${QUICKTRADE_CONTROL_SRC})
+    target_include_directories(quicktrade_control PUBLIC
+      ${CMAKE_SOURCE_DIR}/adapters/control/include)
     target_link_libraries(quicktrade_control PUBLIC quicktrade_core)
     if(TARGET quicktrade_hyperliquid)
       target_link_libraries(quicktrade_control PRIVATE quicktrade_hyperliquid)
@@ -151,8 +145,8 @@ if(QUICKTRADE_ENABLE_CONTROL)
   endif()
 endif()
 
-add_subdirectory(app)
-add_subdirectory(backtest)
+add_subdirectory(apps/agent)
+add_subdirectory(apps/backtest)
 
 if(CMAKE_BUILD_TYPE STREQUAL "Release" AND QUICKTRADE_LTO)
   include(CheckIPOSupported)

@@ -27,8 +27,8 @@ struct Params {
   int trend_er_bps{1600};  // ER >= 0.16 -> trend (momentum)
   int range_er_bps{1100};  // ER <= 0.11 -> mean-reversion (range_mr)
   Qty quantity_nano{0};    // >0 overrides child quantity_nano; 0 inherits child param
-  std::string momentum_params{"../momentum/params.yaml"};
-  std::string range_mr_params{"../range_mr/params.yaml"};
+  std::string momentum_params{"momentum.yaml"};
+  std::string range_mr_params{"range_mr.yaml"};
 };
 
 std::string resolve_child_params(const std::string& parent_path,

@@ -58,6 +58,6 @@ add_executable(test_strategy_sim integration/test_strategy_sim.cpp
 target_link_libraries(test_strategy_sim PRIVATE quicktrade_core GTest::gtest GTest::gtest_main)
 target_include_directories(test_strategy_sim PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(test_strategy_sim PRIVATE
-  STRATEGIES_DIR="${CMAKE_SOURCE_DIR}/strategies"
+  STRATEGIES_DIR="${CMAKE_SOURCE_DIR}/config/strategies"
 )
 gtest_discover_tests(test_strategy_sim)

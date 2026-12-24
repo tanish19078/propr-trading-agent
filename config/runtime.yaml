@@ -45,23 +45,23 @@ paths:
 
 strategies:
   - name: "adaptive"
-    params_path: "strategies/adaptive/params.yaml"
+    params_path: "config/strategies/adaptive.yaml"
     risk_budget_bps: 10000
     enabled: true
   - name: "momentum"
-    params_path: "strategies/momentum/params.yaml"
+    params_path: "config/strategies/momentum.yaml"
     risk_budget_bps: 10000
     enabled: false
   - name: "donchian_breakout"
-    params_path: "strategies/donchian/params.yaml"
+    params_path: "config/strategies/donchian.yaml"
     risk_budget_bps: 10000
     enabled: false
   - name: "range_mr"
-    params_path: "strategies/range_mr/params.yaml"
+    params_path: "config/strategies/range_mr.yaml"
     risk_budget_bps: 10000
     enabled: false
   - name: "ma_cross"
-    params_path: "strategies/ma_cross/params.yaml"
+    params_path: "config/strategies/ma_cross.yaml"
     risk_budget_bps: 10000
     enabled: false
 

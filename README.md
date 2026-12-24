@@ -1,6 +1,6 @@
 # QuickTrade
 
-Minimal, high-throughput C++20 trading engine, survival-first risk state machine, deterministic perpetual futures simulator/backtester, and optional Hyperliquid Perps live `OrderExecutor`.
+Fast, minimal C++20 perpetual-futures trading engine, survival-first risk state machine, deterministic simulator/backtester, Hyperliquid L1 REST/WebSocket adapter, and one-click local web control terminal.
 
 ## Architecture
 
@@ -8,7 +8,7 @@ Strategies emit `IntentV1` values only — never orders. Every order crosses a f
 
 ```
 MarketTicks -> Strategy -> RiskEngine -> HMAC-SHA256 OrderCommandV1 -> OrderManager -> OrderExecutor
-                                                                                         ├── sim::ExchangeSimulator   (offline sim / backtest)
+                                                                                         ├── sim::ExchangeSimulator     (offline sim / backtest)
                                                                                          └── venue::HyperliquidExecutor (optional live perps)
 ```
 
@@ -18,19 +18,29 @@ MarketTicks -> Strategy -> RiskEngine -> HMAC-SHA256 OrderCommandV1 -> OrderMana
 - **Survival-first risk core**: `StateMachine` (`STARTING -> RECONCILING -> LIVE <-> BLIND -> FLATTENING -> HALTED`), fee/slippage-aware headroom `SizingPolicy` (`round_trip_cost_bps`), total-exposure `LeverageCap`, single-position-per-asset guard, dual-bucket `RateLimiter` (`normal` vs `reserved`), `KillSwitch`, hardware SHA-NI / key-cached HMAC signing (`sign_in_place`), and batched prepared-statement SQLite WAL `Journal`.
 - **Unified simulator**: `ExchangeSimulator` models longs, shorts, conservative stop-loss / take-profit brackets, optional monotonic fee-covered breakeven promotion (`breakeven_trigger_r_bps`, default `2.0R`) and trailing stops (`trail_distance_r_bps`), fees, slippage, loss-streak telemetry, and adversarial fault injection (`429`, partial fills, dropped/duplicated/stale snapshots, fill latency).
 
-## Repository Layout
+## Repository Structure
 
-| Path | Target | Responsibility |
-|---|---|---|
-| `include/quicktrade/{core,account,risk,exec,schemas,persist,config,log,strategy,sim,app}/` + `src/` | `quicktrade_core` | Zero-network-dep engine, risk core, schemas, SQLite WAL journal, `ExchangeSimulator`, `SimRunner` |
-| `strategies/{adaptive,momentum,range_mr,donchian,ma_cross}/` | `quicktrade_core` | Built-in strategies & YAML parameter configs (statically registered) |
-| `include/quicktrade/venue/` + `src/venue/` | `quicktrade_hyperliquid` *(optional)* | Hyperliquid L1 crypto (Keccak-256, MsgPack, RFC 6979 EIP-712), HTTP/2 `CurlHttpTransport`, RFC 6455 TLS `WsClient`, `HyperliquidWsFeed`, `HyperliquidExecutor`, `HyperliquidRunner` |
-| `include/quicktrade/control/` + `src/control/` | `quicktrade_control` *(optional)* | Zero-dep loopback HTTP/1.1 server, `SessionController` JSON API, embedded one-click web dashboard (`--serve`) |
-| `scripts/` | — | One-click browser launchers ([start.ps1](scripts/start.ps1) for Windows, [start.sh](scripts/start.sh) for Linux/macOS) |
-| `app/main.cpp` | `quicktrade_agent` | CLI runner for `--sim`, `--bench`, `--serve`, `--hl-info-check`, `--hl-ws-check`, and `--live-hl` |
-| `backtest/` | `quicktrade_backtest` | Historical CSV tick feeder + JSON backtest report generator |
-| `tests/{unit,integration}/` | `ctest` (95 tests) | Unit tests, property invariants, kill-switch/simulator drills, strategy comparison, Hyperliquid crypto/HTTP/WS tests, control-plane TCP tests |
-| `config/` | — | [runtime.yaml](config/runtime.yaml) risk/strategy defaults and [.env.example](config/.env.example) |
+```
+quicktrade/
+├── engine/                 # quicktrade_core (zero network deps: headers, src, built-in strategies)
+│   ├── include/quicktrade/
+│   ├── src/
+│   └── strategies/
+├── adapters/               # Optional I/O & UI layers strictly isolated from quicktrade_core
+│   ├── hyperliquid/        # quicktrade_hyperliquid (Keccak-256, MsgPack, EIP-712, HTTP/2, TLS WS)
+│   └── control/            # quicktrade_control (loopback HTTP/1.1 + embedded one-click web UI)
+├── apps/
+│   ├── agent/              # quicktrade_agent CLI (--sim, --bench, --serve, --live-hl, --hl-*-check)
+│   └── backtest/           # quicktrade_backtest historical CSV backtester
+├── config/
+│   ├── runtime.yaml        # Risk limits, rules, log/journal paths, strategy registry
+│   ├── .env.example        # Environment variable template (never commit real keys)
+│   └── strategies/         # YAML params for adaptive, momentum, range_mr, donchian, ma_cross
+├── scripts/                # One-click browser launchers (start.ps1 / start.sh)
+├── tests/                  # Unit, invariant, drill, Hyperliquid, WS, and control-plane tests
+├── AGENTS.md               # Engineering invariants & contributor rules
+└── CMakeLists.txt
+```
 
 ## Built-in Strategies
 
@@ -38,15 +48,15 @@ All strategies run over an O(1) prefix-sum mirrored `PriceRing` with exact `__in
 
 | Strategy (`--strategy`) | Regime / Style | Key Mechanics | Params |
 |---|---|---|---|
-| `adaptive` *(default)* | Kaufman ER router | Routes `ER >= 0.16` -> `momentum`, `ER <= 0.11` -> `range_mr`, flat in chop (`0.11 < ER < 0.16`) | [strategies/adaptive/params.yaml](strategies/adaptive/params.yaml) |
-| `momentum` | Trend breakout | Fast/slow MA + breakout confirm, `15x` tick-ATR stop, `3.0R` TP, `min_tp_bps` fee hurdle | [strategies/momentum/params.yaml](strategies/momentum/params.yaml) |
-| `range_mr` | Mean reversion | `2.2σ` Bollinger fade, volatility-scaled `1.5σ` outer-band stop, ER trend veto | [strategies/range_mr/params.yaml](strategies/range_mr/params.yaml) |
-| `donchian` (`donchian_breakout`) | Channel breakout | 200-tick Donchian channel, 50%-width stop, `3.0R` TP, ER chop filter | [strategies/donchian/params.yaml](strategies/donchian/params.yaml) |
-| `ma_cross` | Crossover baseline | 30/120 SMA cross with ER filter and `3.0R` TP | [strategies/ma_cross/params.yaml](strategies/ma_cross/params.yaml) |
+| `adaptive` *(default)* | Kaufman ER router | Routes `ER >= 0.16` -> `momentum`, `ER <= 0.11` -> `range_mr`, flat in chop (`0.11 < ER < 0.16`) | [config/strategies/adaptive.yaml](config/strategies/adaptive.yaml) |
+| `momentum` | Trend breakout | Fast/slow MA + breakout confirm, `15x` tick-ATR stop, `3.0R` TP, `min_tp_bps` fee hurdle | [config/strategies/momentum.yaml](config/strategies/momentum.yaml) |
+| `range_mr` | Mean reversion | `2.2σ` Bollinger fade, volatility-scaled `1.5σ` outer-band stop, ER trend veto | [config/strategies/range_mr.yaml](config/strategies/range_mr.yaml) |
+| `donchian` (`donchian_breakout`) | Channel breakout | 200-tick Donchian channel, 50%-width stop, `3.0R` TP, ER chop filter | [config/strategies/donchian.yaml](config/strategies/donchian.yaml) |
+| `ma_cross` | Crossover baseline | 30/120 SMA cross with ER filter and `3.0R` TP | [config/strategies/ma_cross.yaml](config/strategies/ma_cross.yaml) |
 
 ## Benchmarks
 
-Measured with `./build/app/quicktrade_agent --bench` (Release `-O3 -march=native` + LTO, full RiskEngine + HMAC + SQLite WAL + ExchangeSimulator pipeline; **95/95 CTest passing**):
+Measured with `./build/apps/agent/quicktrade_agent --bench` (Release `-O3 -march=native` + LTO, full RiskEngine + HMAC + SQLite WAL + ExchangeSimulator pipeline; **95/95 CTest passing**):
 
 | Benchmark | Measured |
 |---|---|
@@ -72,44 +82,45 @@ ctest --test-dir build --output-on-failure
 |---|---|---|
 | `QUICKTRADE_WERROR` | `OFF` | Treat compiler warnings as errors (`-Werror`) |
 | `QUICKTRADE_NATIVE_ARCH` | `ON` | Enable `-O3 -march=native -fno-math-errno` in Release |
-| `QUICKTRADE_LTO` | `ON` | Enable target-scoped LTO on core/app/backtest/hyperliquid in Release |
+| `QUICKTRADE_LTO` | `ON` | Enable target-scoped LTO on core/adapters/apps in Release |
 | `QUICKTRADE_ENABLE_HYPERLIQUID` | `ON` | Build `quicktrade_hyperliquid` when `CURL` + `OpenSSL` are found |
 | `QUICKTRADE_ENABLE_CONTROL` | `ON` | Build zero-dep loopback HTTP control plane & one-click web UI (`--serve`) |
 
-Convenience shortcuts via [Makefile](Makefile) (`make test`, `make bench`, `make sim`, `make backtest`, `make hl-info`) and [Dockerfile](Dockerfile) (`docker build -t quicktrade .`) are also included.
+Convenience shortcuts via [Makefile](Makefile) (`make test`, `make bench`, `make serve`, `make sim`, `make backtest`, `make hl-info`, `make hl-ws`) and [Dockerfile](Dockerfile) (`docker build -t quicktrade .`) are also included.
 
 ## One-Click Web Control Terminal (`--serve`)
 
 Launch the embedded local web dashboard (zero npm/Node/Python build steps, loopback-only `127.0.0.1:8080` by default) with one-click start/stop, strategy & mode selector (`Offline Simulator` or `Hyperliquid Testnet WS`), live SVG equity curve, open positions, live event stream, on-demand 50k benchmark, Testnet ping, and an **Emergency KILL & FLATTEN** button:
 
-```bash
+```powershell
 # Windows (PowerShell): builds if needed, launches server, and opens browser
 .\scripts\start.ps1
-
+```
+```bash
 # Linux / macOS: builds if needed, launches server, and opens browser
 ./scripts/start.sh
 
 # Or directly from the binary:
-./build/app/quicktrade_agent --serve --port 8080
+./build/apps/agent/quicktrade_agent --serve --port 8080
 ```
 
 ## Offline Modes
 
 ```bash
 # Hot-path microbenchmarks + 100k-tick end-to-end throughput per strategy
-./build/app/quicktrade_agent --bench
+./build/apps/agent/quicktrade_agent --bench
 
 # Synthetic simulator session
-./build/app/quicktrade_agent --sim --ticks 3000 --seed 7 --strategy adaptive
+./build/apps/agent/quicktrade_agent --sim --ticks 3000 --seed 7 --strategy adaptive
 
 # Generate deterministic CSV and backtest through the full risk + executor stack
-./build/backtest/quicktrade_backtest --gen-sample 10000 data/sample_btc.csv
-./build/backtest/quicktrade_backtest \
+./build/apps/backtest/quicktrade_backtest --gen-sample 10000 data/sample_btc.csv
+./build/apps/backtest/quicktrade_backtest \
   --strategy adaptive \
-  --params strategies/adaptive/params.yaml \
+  --params config/strategies/adaptive.yaml \
   --data data/sample_btc.csv
 
-# Release-gate drills & unit suites
+# Release-gate drills & adapter test suites
 ./build/tests/test_kill_switch_drill
 ./build/tests/test_simulator_drill
 ./build/tests/test_strategy_sim
@@ -123,23 +134,23 @@ Launch the embedded local web dashboard (zero npm/Node/Python build steps, loopb
 `quicktrade_hyperliquid` implements `exec::OrderExecutor` directly against Hyperliquid's L1 Exchange API:
 - **Zero-trust cryptography**: pure C++20 Ethereum Keccak-256 (`0x01` domain pad), deterministic MessagePack serialization matching `hyperliquid-python-sdk` key order, EIP-712 Phantom Agent signing (`chainId=1337`, `source="b"` testnet / `"a"` mainnet), RFC 6979 + EIP-2 low-S secp256k1 signatures, and `OPENSSL_cleanse` key zeroing on destruction.
 - **Persistent HTTP/2 + RFC 6455 TLS WebSocket**: `CurlHttpTransport` reuses TLS/HTTP2 sessions for `/info` & `/exchange`, while `HyperliquidWsFeed` streams real-time `allMids` ticks and live `userFills` directly into `core::EventBus::wait_and_drain()` over `OpenSSL::SSL` (with 25s heartbeats, `isSnapshot` filtering, `tid` deduplication, exponential-backoff reconnect, and instant `LIVE -> BLIND` protection on drop).
-- **Exact wire precision & atomic brackets**: resolves asset IDs and `szDecimals` dynamically from `/info` `meta` (handling testnet vs mainnet ID differences automatically), enforces `<= 5` significant figures & `<= 6 - szDecimals` decimals in pure integer math, truncates sizes down to never exceed risk limits, and submits entry + SL + TP atomically via `grouping="normalTpsl"`.
+- **Exact wire precision & atomic brackets**: resolves asset IDs and `szDecimals` dynamically from `/info` `meta`, enforces `<= 5` significant figures & `<= 6 - szDecimals` decimals in pure integer math, truncates sizes down to never exceed risk limits, and submits entry + SL + TP atomically via `grouping="normalTpsl"`.
 - **Hard mainnet guard**: defaults to **Testnet** (`https://api.hyperliquid-testnet.xyz` / `wss://api.hyperliquid-testnet.xyz/ws`) and refuses **Mainnet** unless BOTH `--mainnet` AND `--i-understand-mainnet` (or `QUICKTRADE_ALLOW_MAINNET=1`) are supplied.
 
 ```bash
 # 1. Read-only Hyperliquid Testnet REST & WebSocket smoke checks (no key required)
-./build/app/quicktrade_agent --hl-info-check
-./build/app/quicktrade_agent --hl-ws-check --asset BTC
+./build/apps/agent/quicktrade_agent --hl-info-check
+./build/apps/agent/quicktrade_agent --hl-ws-check --asset BTC
 
 # 2. Testnet dry-run: live WebSocket market data + account reconcile + full EIP-712 signing, zero POST /exchange
 export HYPERLIQUID_PRIVATE_KEY="0x..."
-./build/app/quicktrade_agent --live-hl --dry-run --asset BTC --strategy adaptive
+./build/apps/agent/quicktrade_agent --live-hl --dry-run --asset BTC --strategy adaptive
 
 # 3. Live Hyperliquid Testnet session (WebSocket default; pass --rest-only for REST polling fallback)
-./build/app/quicktrade_agent --live-hl --asset BTC --strategy adaptive
+./build/apps/agent/quicktrade_agent --live-hl --asset BTC --strategy adaptive
 
 # 4. Mainnet (blocked unless explicitly opted in with both flags)
-./build/app/quicktrade_agent --live-hl --mainnet --i-understand-mainnet --asset BTC
+./build/apps/agent/quicktrade_agent --live-hl --mainnet --i-understand-mainnet --asset BTC
 ```
 
 ### CLI Flags (`quicktrade_agent`)
@@ -159,7 +170,7 @@ export HYPERLIQUID_PRIVATE_KEY="0x..."
 | `--dry-run` | `false` | Run full live reconcile + EIP-712 signing without sending `POST /exchange` |
 | `--mainnet` | `false` | Target `https://api.hyperliquid.xyz` (requires `--i-understand-mainnet`) |
 | `--i-understand-mainnet` | `false` | Explicit safety opt-in paired with `--mainnet` |
-| `--asset COIN` | `BTC` | Perp symbol to monitor and trade in `--live-hl` / `--hl-ws-check` |
+| `--asset COIN` | `BTC` | Perp symbol(s) for `--live-hl` / `--hl-ws-check` |
 | `--poll-ms N` | `2000` | REST poll interval in ms for `--rest-only` (clamped `>= 250`) |
 | `--max-polls N` | `0` | Exit after `N` ticks/polls (`0` = run until `SIGINT`/`SIGTERM` or kill-switch trip) |
 | `--strategy NAME` | config default | Override strategy (`adaptive`, `momentum`, `range_mr`, `donchian`, `ma_cross`) |
@@ -182,6 +193,6 @@ Copy [config/.env.example](config/.env.example) to `.env` (gitignored; never com
 
 ## Adding Another Venue Adapter
 
-1. Implement the 3-method `quicktrade::exec::OrderExecutor` interface (`place`, `cancel_all`, `close`) in [include/quicktrade/exec/order_executor.h](include/quicktrade/exec/order_executor.h).
-2. Place transport and signing code in a separate optional CMake library layered on top of `quicktrade_core` (following `quicktrade_hyperliquid` in `include/quicktrade/venue/` and `src/venue/`).
-3. Parse and format wire decimals strictly with `core::parse_*` / `core::format_*` in [include/quicktrade/core/decimal.h](include/quicktrade/core/decimal.h).
+1. Implement the 3-method `quicktrade::exec::OrderExecutor` interface (`place`, `cancel_all`, `close`) in [engine/include/quicktrade/exec/order_executor.h](engine/include/quicktrade/exec/order_executor.h).
+2. Add your adapter under `adapters/<venue>/` as an optional CMake static library layered on top of `quicktrade_core` (following `adapters/hyperliquid/`).
+3. Parse and format wire decimals strictly with `core::parse_*` / `core::format_*` in [engine/include/quicktrade/core/decimal.h](engine/include/quicktrade/core/decimal.h).

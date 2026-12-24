@@ -11,5 +11,5 @@ range_er_bps: 1100
 # 0 inherits quantity_nano from child params; >0 overrides both sub-strategies.
 quantity_nano: 100000
 
-momentum_params: "../momentum/params.yaml"
-range_mr_params: "../range_mr/params.yaml"
+momentum_params: "momentum.yaml"
+range_mr_params: "range_mr.yaml"

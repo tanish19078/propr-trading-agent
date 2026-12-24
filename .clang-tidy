@@ -12,4 +12,4 @@ Checks: >
   -cppcoreguidelines-pro-bounds-pointer-arithmetic,
   -bugprone-easily-swappable-parameters
 WarningsAsErrors: '*'
-HeaderFilterRegex: 'include/quicktrade/.*'
+HeaderFilterRegex: '(engine|adapters/[^/]+)/include/quicktrade/.*'

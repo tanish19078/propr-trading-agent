@@ -6,7 +6,7 @@ BIND="${QUICKTRADE_BIND:-127.0.0.1}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-BIN="$ROOT/build/app/quicktrade_agent"
+BIN="$ROOT/build/apps/agent/quicktrade_agent"
 if [[ ! -x "$BIN" ]]; then
   echo "Building quicktrade_agent (Release)..."
   cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DQUICKTRADE_WERROR=ON

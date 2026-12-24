@@ -1,12 +1,21 @@
-# QuickTrade — Engineering Invariants
+# QuickTrade — Engineering Invariants (`AGENTS.md`)
 
-Pure C++20 trading engine, survival-first risk state machine, deterministic perpetual futures simulator/backtester, and optional Hyperliquid Perps L1 adapter. Read before changing anything: the rules below are load-bearing invariants.
+Pure C++20 trading engine, survival-first risk state machine, deterministic perpetual futures simulator/backtester, optional Hyperliquid Perps L1 adapter, and one-click local control terminal. Read before changing anything: the rules below are load-bearing invariants.
 
 ## Mission
 
-Keep `quicktrade_core` minimal, fast, and survival-first (state machine, risk engine, signed commands, SQLite WAL journal, built-in strategies, deterministic simulator/backtester) with **zero network/HTTP/TLS dependencies**. Live exchange adapters plug in strictly behind `exec::OrderExecutor` + `core::EventBus` in separate optional libraries.
+Keep `quicktrade_core` (`engine/`) minimal, fast, and survival-first (state machine, risk engine, signed commands, SQLite WAL journal, built-in strategies, deterministic simulator/backtester) with **zero network/HTTP/TLS dependencies**. Live exchange adapters and UI servers live exclusively under `adapters/` behind `exec::OrderExecutor` + `core::EventBus`.
 
 Survival > peak P&L. The product is the safety state machine; strategies and execution venues are interchangeable.
+
+## Directory Boundaries
+
+- `engine/` (`quicktrade_core`): Pure C++20 core headers (`engine/include/quicktrade/`), sources (`engine/src/`), and statically linked strategies (`engine/strategies/`). **Never add network, HTTP, TLS, or socket libraries here.**
+- `adapters/hyperliquid/` (`quicktrade_hyperliquid`): Hyperliquid Perps L1 signing (Keccak-256, MsgPack, RFC 6979 EIP-712), HTTP/2 `CurlHttpTransport`, RFC 6455 TLS `WsClient`, `HyperliquidWsFeed`, `HyperliquidExecutor`, `HyperliquidRunner`.
+- `adapters/control/` (`quicktrade_control`): Loopback HTTP/1.1 `LocalHttpServer`, `SessionController`, embedded one-click web dashboard, `ControlRunner`.
+- `apps/agent/` (`quicktrade_agent`) & `apps/backtest/` (`quicktrade_backtest`): Thin CLI entrypoints.
+- `config/`: `runtime.yaml`, `.env.example`, and strategy YAMLs (`config/strategies/*.yaml`).
+- `tests/`: Unit tests, property invariants, survival drills, adapter & control-plane tests.
 
 ## Non-Negotiable Invariants
 
@@ -14,7 +23,7 @@ Survival > peak P&L. The product is the safety state machine; strategies and exe
 ```
 equity = balance + total_unrealized_pnl + isolated_position_margin
 ```
-Implemented once in `src/account/account.cpp` (`Account::equity()`, `Account::snapshot()`, `Account::fast_metrics()`). Every drawdown check, kill switch, and sizing cap uses this formula. Live venue reconciliation (e.g. `HyperliquidExecutor::fetch_clearinghouse_state`) solves `balance = accountValue - total_upnl - iso_margin` so `Account::equity()` matches exchange equity to the exact micro-USDC.
+Implemented once in `engine/src/account/account.cpp` (`Account::equity()`, `Account::snapshot()`, `Account::fast_metrics()`). Every drawdown check, kill switch, and sizing cap uses this formula. Live venue reconciliation (`HyperliquidExecutor::fetch_clearinghouse_state`) solves `balance = accountValue - total_upnl - iso_margin` so `Account::equity()` matches exchange equity to the exact micro-USDC.
 
 ### 2. Fixed-point money, price, and quantity
 - Never use binary floats for money, PnL, margin, order prices, or quantities.
@@ -25,9 +34,9 @@ Implemented once in `src/account/account.cpp` (`Account::equity()`, `Account::sn
 - UTC everywhere (`core::Clock`, `spdlog::pattern_time_type::utc`).
 
 ### 3. Single canonical schema (`schemas/v1.h`)
-All cross-module messages and `core::EventBus` events live in `include/quicktrade/schemas/v1.h`:
+All cross-module messages and `core::EventBus` events live in `engine/include/quicktrade/schemas/v1.h`:
 `TickV1`, `AccountSnapshotV1`, `IntentV1`, `OrderCommandV1`, `RiskDecisionV1`, `ExecutionReportV1`, `FillV1`, `PositionUpdateV1`, `KillSwitchTripV1`, `ReconcileDivergenceV1`, `DailyResetV1`, `WsStatusV1`.
-Never reorder fields in `src/schemas/sign.cpp::format_canonical` without bumping `kVersion`.
+Never reorder fields in `engine/src/schemas/sign.cpp::format_canonical` without bumping `kVersion`.
 
 ### 4. Dataflow
 ```
@@ -82,16 +91,16 @@ any -> HALTED
 - Token bucket reserves dedicated capacity for emergency flattens (`normal` vs `reserved`).
 
 ### 7. Venue & control plane isolation + mainnet safety
-- `quicktrade_core` must never link `libcurl`, `OpenSSL`, or any network library. Live exchange code lives exclusively in `quicktrade_hyperliquid` (`src/venue/`) and the local HTTP dashboard lives exclusively in `quicktrade_control` (`src/control/`).
+- `quicktrade_core` must never link `libcurl`, `OpenSSL`, or any network library. Live exchange code lives exclusively in `adapters/hyperliquid/` and the local HTTP dashboard lives exclusively in `adapters/control/`.
 - `LocalHttpServer` binds to `127.0.0.1` loopback by default and refuses mainnet sessions via `/api/start` unless the process itself was explicitly started with `--mainnet --i-understand-mainnet` or `QUICKTRADE_ALLOW_MAINNET=1`.
-- `HyperliquidExecutor` defaults to Testnet (`https://api.hyperliquid-testnet.xyz`, EIP-712 `source="b"`) and refuses Mainnet unless BOTH `mainnet=true` AND `allow_mainnet=true` (`--mainnet --i-understand-mainnet` or `QUICKTRADE_ALLOW_MAINNET=1`).
+- `HyperliquidExecutor` defaults to Testnet (`https://api.hyperliquid-testnet.xyz`, EIP-712 `source="b"`) and refuses Mainnet unless BOTH `mainnet=true` AND `allow_mainnet=true`.
 - Never hardcode Hyperliquid asset indices; always resolve `(asset_index, sz_decimals)` dynamically via `/info` `{"type":"meta"}`.
 - Use `nlohmann::ordered_json` for `/exchange` payloads so JSON key order matches `pack_order_action` / `pack_cancel_action` MessagePack bytes verbatim.
 - Never log or commit `HYPERLIQUID_PRIVATE_KEY`; `HyperliquidSigner` zeroes key memory on destruction/move via `OPENSSL_cleanse`.
 
 ## Build, Test, and Verification
 
-All commits must compile cleanly under `-Wall -Wextra -Werror` and pass 100% of `ctest` (currently 95 tests):
+All commits must compile cleanly under `-Wall -Wextra -Werror` and pass 100% of `ctest`:
 
 ```bash
 cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DQUICKTRADE_WERROR=ON
@@ -104,9 +113,9 @@ ctest --test-dir build --output-on-failure
 ./build/tests/test_hyperliquid
 ./build/tests/test_hyperliquid_ws
 ./build/tests/test_control_server
-./build/app/quicktrade_agent --bench
-./build/app/quicktrade_agent --sim --ticks 3000 --seed 7 --strategy adaptive
-./build/app/quicktrade_agent --hl-info-check
-./build/app/quicktrade_agent --hl-ws-check
-./build/app/quicktrade_agent --serve --port 8080
+./build/apps/agent/quicktrade_agent --bench
+./build/apps/agent/quicktrade_agent --sim --ticks 3000 --seed 7 --strategy adaptive
+./build/apps/agent/quicktrade_agent --hl-info-check
+./build/apps/agent/quicktrade_agent --hl-ws-check
+./build/apps/agent/quicktrade_agent --serve --port 8080
 ```
