@@ -9,6 +9,7 @@
 #include <iostream>
 #include <string>
 #include <thread>
+#include <type_traits>
 
 #include "propr/account/account.h"
 #include "propr/account/challenge_rules.h"
@@ -16,6 +17,7 @@
 #include "propr/app/state_machine.h"
 #include "propr/core/clock.h"
 #include "propr/core/decimal.h"
+#include "propr/core/event_bus.h"
 #include "propr/core/ulid.h"
 #include "propr/exec/order_manager.h"
 #include "propr/log/logger.h"
@@ -30,6 +32,8 @@
 #include "propr/venue/http_transport.h"
 #include "propr/venue/hyperliquid_crypto.h"
 #include "propr/venue/hyperliquid_executor.h"
+#include "propr/venue/hyperliquid_ws_feed.h"
+#include "propr/venue/ws_client.h"
 
 namespace propr::venue {
 
@@ -94,6 +98,62 @@ int HyperliquidRunner::run_info_check(bool mainnet) {
   return 0;
 }
 
+int HyperliquidRunner::run_ws_check(bool mainnet, int seconds, std::string_view asset) {
+  g_stop_requested.store(false, std::memory_order_release);
+  std::signal(SIGINT, handle_signal);
+  std::signal(SIGTERM, handle_signal);
+
+  TlsWsTransport ws;
+  core::EventBus bus;
+  core::SystemClock clock;
+  HyperliquidWsConfig wcfg;
+  wcfg.mainnet = mainnet;
+  wcfg.asset_filter = std::string(asset);
+
+  HyperliquidWsFeed feed(wcfg, ws, bus, clock);
+  std::cout << "--- hyperliquid ws check ---\n"
+            << "network: " << (mainnet ? "MAINNET" : "TESTNET") << "\n"
+            << "endpoint: " << feed.url() << "\n"
+            << "asset: " << (asset.empty() ? "ALL" : std::string(asset))
+            << " | duration: " << std::max(1, seconds) << "s\n";
+
+  feed.start();
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(std::max(1, seconds));
+  bool saw_connect = false;
+  int ticks_seen = 0;
+
+  while (!g_stop_requested.load(std::memory_order_acquire) &&
+         std::chrono::steady_clock::now() < deadline) {
+    bus.wait_and_drain(
+        [&](core::Event& ev) {
+          std::visit(
+              [&](auto&& e) {
+                using T = std::decay_t<decltype(e)>;
+                if constexpr (std::is_same_v<T, schemas::v1::WsStatusV1>) {
+                  if (e.connected) saw_connect = true;
+                  std::cout << "  [ws] " << e.ws_name << " -> "
+                            << (e.connected ? "CONNECTED" : "DISCONNECTED") << "\n";
+                } else if constexpr (std::is_same_v<T, schemas::v1::TickV1>) {
+                  ++ticks_seen;
+                  if (ticks_seen <= 5) {
+                    std::cout << "  [tick #" << ticks_seen << "] " << e.base << " mid=$"
+                              << core::format_price_micro(e.mark_micro) << "\n";
+                  }
+                }
+              },
+              ev);
+        },
+        std::chrono::milliseconds(100));
+  }
+
+  feed.stop();
+  std::cout << "summary: connected=" << (saw_connect ? "yes" : "no")
+            << " | messages=" << feed.messages_received()
+            << " | ticks=" << ticks_seen << "\n";
+  return (saw_connect && feed.messages_received() > 0) ? 0 : 1;
+}
+
 int HyperliquidRunner::run() {
   const bool allow_mainnet = rc_.allow_mainnet || env_truthy("PROPR_ALLOW_MAINNET");
   if (rc_.mainnet && !allow_mainnet) {
@@ -105,7 +165,7 @@ int HyperliquidRunner::run() {
   const std::string priv_hex = env_or_empty("HYPERLIQUID_PRIVATE_KEY");
   if (priv_hex.empty()) {
     std::cerr << "ERROR: HYPERLIQUID_PRIVATE_KEY environment variable is required.\n"
-                 "       Use --hl-info-check for a read-only testnet check without a key.\n";
+                 "       Use --hl-info-check or --hl-ws-check for read-only checks without a key.\n";
     return 2;
   }
 
@@ -153,12 +213,12 @@ int HyperliquidRunner::run() {
 
   std::cout << "--- hyperliquid session ---\n"
             << "network: " << (exec.is_mainnet() ? "MAINNET" : "TESTNET")
-            << (exec.is_dry_run() ? " (DRY-RUN)" : " (LIVE)") << "\n"
+            << (exec.is_dry_run() ? " (DRY-RUN)" : " (LIVE)")
+            << " | feed: " << (rc_.use_ws ? "WebSocket" : "REST") << "\n"
             << "endpoint: " << exec.base_url() << "\n"
             << "signer: " << exec.signer_address() << "\n"
             << "account: " << exec.user_address() << "\n"
-            << "strategy: " << strategy->name() << " (" << rc_.asset << ")\n"
-            << "poll_ms: " << std::max(250, rc_.poll_ms) << "\n";
+            << "strategy: " << strategy->name() << " (" << rc_.asset << ")\n";
 
   g_stop_requested.store(false, std::memory_order_release);
   std::signal(SIGINT, handle_signal);
@@ -174,7 +234,7 @@ int HyperliquidRunner::run() {
   app::StateMachine sm;
   sm.transition(app::AppState::Reconciling);
 
-  // 1. Reconcile universe metadata, live mids, and clearinghouse state.
+  // 1. Initial REST reconciliation: universe meta, initial mids, clearinghouse state.
   auto meta_n = exec.refresh_meta();
   if (!meta_n.has_value()) {
     std::cerr << "ERROR: initial meta fetch failed: " << meta_n.error().message << "\n";
@@ -263,61 +323,16 @@ int HyperliquidRunner::run() {
             << " | open_positions=" << init_state->open_positions
             << " | meta_assets=" << *meta_n << "\n";
 
-  // 3. Main polling & risk-gated execution loop.
-  const int poll_ms = std::max(250, rc_.poll_ms);
-  const int reconcile_every = std::max(1, rc_.reconcile_every);
+  // 3. Shared risk/strategy step helper used by both WS event-driven and REST modes.
   strategy::MarketSnapshot snap;
   core::Nanos last_good_tick_ns = clock.now_ns();
   core::Nanos next_day_ns = core::Clock::next_utc_midnight_ns(last_good_tick_ns);
-  int consecutive_clean_reconciles = 0;
-  int polls = 0;
+  int ticks_processed = 0;
   int intents_sent = 0;
   int fills = 0;
+  bool need_reconcile = false;
 
-  while (!g_stop_requested.load(std::memory_order_acquire) &&
-         (rc_.max_polls <= 0 || polls < rc_.max_polls)) {
-    ++polls;
-    const core::Nanos now_ns = clock.now_ns();
-
-    auto mids = exec.fetch_all_mids();
-    if (!mids.has_value()) {
-      PROPR_LOG_WARN("hyperliquid allMids poll {} failed: {}", polls, mids.error().message);
-      consecutive_clean_reconciles = 0;
-      const core::Nanos silence_ms = (now_ns - last_good_tick_ns) / 1'000'000LL;
-      if (silence_ms >= cfg_.limits.ws_blind_mode_after_ms &&
-          sm.state() == app::AppState::Live) {
-        PROPR_LOG_ERROR("feed silent for {} ms -> entering BLIND state", silence_ms);
-        sm.transition(app::AppState::Blind);
-      }
-      sleep_interruptible_ms(poll_ms);
-      continue;
-    }
-
-    last_good_tick_ns = now_ns;
-    const auto pit = mids->find(rc_.asset);
-    if (pit != mids->end()) {
-      auto& st = snap.asset(rc_.asset);
-      st.push(pit->second, now_ns);
-      st.bid = pit->second;
-      st.ask = pit->second;
-    }
-
-    // Periodic clearinghouse reconciliation.
-    if (!dry_run_shadow_equity && (polls % reconcile_every == 0 || sm.state() == app::AppState::Blind)) {
-      auto ch = exec.fetch_clearinghouse_state(account);
-      if (ch.has_value()) {
-        ++consecutive_clean_reconciles;
-        if (sm.state() == app::AppState::Blind && consecutive_clean_reconciles >= 2) {
-          PROPR_LOG_INFO("reconcile clean ({}x) -> recovering BLIND -> LIVE",
-                         consecutive_clean_reconciles);
-          sm.transition(app::AppState::Live);
-        }
-      } else {
-        consecutive_clean_reconciles = 0;
-        PROPR_LOG_WARN("clearinghouse reconcile failed: {}", ch.error().message);
-      }
-    }
-
+  auto check_kill_and_midnight = [&](core::Nanos now_ns) -> bool {
     const auto m = account.fast_metrics();
     snap.at_ns = now_ns;
     snap.equity = m.equity;
@@ -326,7 +341,6 @@ int HyperliquidRunner::run() {
     snap.daily_headroom =
         std::max<core::Money>(m.equity - rules.daily_floor_from(engine.daily_snapshot()), 0);
 
-    // UTC midnight daily reset.
     if (now_ns >= next_day_ns) {
       engine.set_daily_snapshot(m.equity);
       next_day_ns = core::Clock::next_utc_midnight_ns(now_ns);
@@ -334,7 +348,6 @@ int HyperliquidRunner::run() {
                           R"({"equity_micro":)" + std::to_string(m.equity) + "}");
     }
 
-    // Hard kill-switch evaluation.
     auto trip = kill.check_floating_values(m.equity, m.high_water_mark, rules);
     if (!trip) trip = kill.check_daily_values(m.equity, rules, engine.daily_snapshot());
     if (trip) {
@@ -344,10 +357,20 @@ int HyperliquidRunner::run() {
       sm.transition(app::AppState::Flattening);
       order_manager.flatten_all(account);
       sm.transition(app::AppState::Halted);
-      break;
+      return true;
     }
+    return false;
+  };
 
-    // Strategy evaluation -> RiskEngine -> OrderManager -> HyperliquidExecutor.
+  auto on_price_tick = [&](core::Price mid_micro, core::Nanos now_ns) -> bool {
+    auto& st = snap.asset(rc_.asset);
+    st.push(mid_micro, now_ns);
+    st.bid = mid_micro;
+    st.ask = mid_micro;
+    ++ticks_processed;
+
+    if (check_kill_and_midnight(now_ns)) return true;
+
     if (sm.allows_new_entries() && !account.has_open_position(rc_.asset)) {
       if (auto intent = strategy->on_market(snap)) {
         if (intent->intent_uuid.empty()) intent->intent_uuid = ulid.next();
@@ -364,21 +387,172 @@ int HyperliquidRunner::run() {
           if (rep.status == schemas::v1::ExecutionStatusV1::Filled ||
               rep.status == schemas::v1::ExecutionStatusV1::PartiallyFilled) {
             ++fills;
-            if (!dry_run_shadow_equity) {
-              (void)exec.fetch_clearinghouse_state(account);
-            }
+            need_reconcile = true;
           }
         }
       }
     }
+    return false;
+  };
 
-    sleep_interruptible_ms(poll_ms);
+  std::uint64_t ws_reconnects = 0;
+
+  if (rc_.use_ws) {
+    // Event-driven WebSocket loop (sub-millisecond wakeup via EventBus::wait_and_drain).
+    TlsWsTransport ws;
+    core::EventBus bus;
+    HyperliquidWsConfig wcfg;
+    wcfg.mainnet = rc_.mainnet;
+    wcfg.asset_filter = rc_.asset;
+    wcfg.user_address = exec.user_address();
+
+    HyperliquidWsFeed feed(wcfg, ws, bus, clock);
+    feed.start();
+
+    bool ws_connected = false;
+    int consecutive_clean_reconciles = 0;
+    const core::Nanos reconcile_ns =
+        static_cast<core::Nanos>(std::max(1000, rc_.reconcile_ms)) * 1'000'000LL;
+    core::Nanos last_reconcile_ns = clock.now_ns();
+    bool halted = false;
+
+    while (!halted && !g_stop_requested.load(std::memory_order_acquire) &&
+           (rc_.max_polls <= 0 || ticks_processed < rc_.max_polls)) {
+      bus.wait_and_drain(
+          [&](core::Event& ev) {
+            if (halted || (rc_.max_polls > 0 && ticks_processed >= rc_.max_polls)) return;
+            std::visit(
+                [&](auto&& e) {
+                  using T = std::decay_t<decltype(e)>;
+                  if constexpr (std::is_same_v<T, schemas::v1::WsStatusV1>) {
+                    ws_connected = e.connected;
+                    if (!e.connected) {
+                      consecutive_clean_reconciles = 0;
+                      if (sm.state() == app::AppState::Live) {
+                        PROPR_LOG_ERROR("hyperliquid_ws dropped -> entering BLIND state");
+                        sm.transition(app::AppState::Blind);
+                      }
+                    } else {
+                      last_good_tick_ns = clock.now_ns();
+                      need_reconcile = true;
+                    }
+                  } else if constexpr (std::is_same_v<T, schemas::v1::FillV1>) {
+                    PROPR_LOG_INFO("hyperliquid_ws fill {} {} qty={} px={} fee={}",
+                                   e.side, e.asset_base,
+                                   core::format_qty_nano(e.quantity_nano),
+                                   core::format_price_micro(e.price_micro),
+                                   core::format_money_micro(e.fee_micro));
+                    strategy->on_fill(e);
+                    need_reconcile = true;
+                  } else if constexpr (std::is_same_v<T, schemas::v1::TickV1>) {
+                    if (e.base == rc_.asset) {
+                      last_good_tick_ns = e.at_ns;
+                      if (on_price_tick(e.mark_micro, e.at_ns)) {
+                        halted = true;
+                      }
+                    }
+                  }
+                },
+                ev);
+          },
+          std::chrono::milliseconds(100));
+
+      if (halted) break;
+
+      const core::Nanos now_ns = clock.now_ns();
+      const core::Nanos silence_ms = (now_ns - last_good_tick_ns) / 1'000'000LL;
+      if (silence_ms >= cfg_.limits.ws_blind_mode_after_ms &&
+          sm.state() == app::AppState::Live) {
+        PROPR_LOG_ERROR("WS feed silent for {} ms -> entering BLIND state", silence_ms);
+        consecutive_clean_reconciles = 0;
+        sm.transition(app::AppState::Blind);
+      }
+
+      const core::Nanos due_ns =
+          (sm.state() == app::AppState::Blind) ? std::min<core::Nanos>(reconcile_ns, 2'000'000'000LL)
+                                               : reconcile_ns;
+      if (!dry_run_shadow_equity &&
+          (need_reconcile || (now_ns - last_reconcile_ns) >= due_ns)) {
+        need_reconcile = false;
+        last_reconcile_ns = now_ns;
+        auto ch = exec.fetch_clearinghouse_state(account);
+        if (ch.has_value()) {
+          ++consecutive_clean_reconciles;
+          if (ws_connected && sm.state() == app::AppState::Blind &&
+              consecutive_clean_reconciles >= 2) {
+            PROPR_LOG_INFO("WS up + {} clean reconciles -> recovering BLIND -> LIVE",
+                           consecutive_clean_reconciles);
+            sm.transition(app::AppState::Live);
+          }
+          if (check_kill_and_midnight(now_ns)) {
+            halted = true;
+          }
+        } else {
+          consecutive_clean_reconciles = 0;
+          PROPR_LOG_WARN("clearinghouse reconcile failed: {}", ch.error().message);
+        }
+      }
+    }
+
+    feed.stop();
+    ws_reconnects = feed.reconnects();
+  } else {
+    // REST polling fallback loop (--rest-only).
+    const int poll_ms = std::max(250, rc_.poll_ms);
+    const int reconcile_every = std::max(1, rc_.reconcile_every);
+    int consecutive_clean_reconciles = 0;
+    int polls = 0;
+
+    while (!g_stop_requested.load(std::memory_order_acquire) &&
+           (rc_.max_polls <= 0 || polls < rc_.max_polls)) {
+      ++polls;
+      const core::Nanos now_ns = clock.now_ns();
+
+      auto mids = exec.fetch_all_mids();
+      if (!mids.has_value()) {
+        PROPR_LOG_WARN("hyperliquid allMids poll {} failed: {}", polls, mids.error().message);
+        consecutive_clean_reconciles = 0;
+        const core::Nanos silence_ms = (now_ns - last_good_tick_ns) / 1'000'000LL;
+        if (silence_ms >= cfg_.limits.ws_blind_mode_after_ms &&
+            sm.state() == app::AppState::Live) {
+          PROPR_LOG_ERROR("feed silent for {} ms -> entering BLIND state", silence_ms);
+          sm.transition(app::AppState::Blind);
+        }
+        sleep_interruptible_ms(poll_ms);
+        continue;
+      }
+
+      last_good_tick_ns = now_ns;
+      if (!dry_run_shadow_equity &&
+          (need_reconcile || polls % reconcile_every == 0 || sm.state() == app::AppState::Blind)) {
+        need_reconcile = false;
+        auto ch = exec.fetch_clearinghouse_state(account);
+        if (ch.has_value()) {
+          ++consecutive_clean_reconciles;
+          if (sm.state() == app::AppState::Blind && consecutive_clean_reconciles >= 2) {
+            PROPR_LOG_INFO("reconcile clean ({}x) -> recovering BLIND -> LIVE",
+                           consecutive_clean_reconciles);
+            sm.transition(app::AppState::Live);
+          }
+        } else {
+          consecutive_clean_reconciles = 0;
+          PROPR_LOG_WARN("clearinghouse reconcile failed: {}", ch.error().message);
+        }
+      }
+
+      if (const auto pit = mids->find(rc_.asset); pit != mids->end()) {
+        if (on_price_tick(pit->second, now_ns)) break;
+      }
+
+      sleep_interruptible_ms(poll_ms);
+    }
   }
 
   strategy->on_shutdown();
   std::cout << "--- hyperliquid session ended ---\n"
-            << "polls: " << polls << " | orders_sent: " << intents_sent
+            << "ticks: " << ticks_processed << " | orders_sent: " << intents_sent
             << " | fills: " << fills
+            << " | ws_reconnects: " << ws_reconnects
             << " | final_state: " << app::to_string(sm.state())
             << " | equity=$" << core::format_money_micro(account.equity()) << "\n";
   return kill.armed() ? 1 : 0;

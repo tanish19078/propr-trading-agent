@@ -1,23 +1,26 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 
 #include "propr/config/config.h"
 
 namespace propr::venue {
 
 // Live / dry-run session runner for Hyperliquid Perps.
-// Wires CurlHttpTransport -> HyperliquidExecutor -> OrderManager -> RiskEngine -> Strategy
-// with full Preflight, StateMachine (STARTING -> RECONCILING -> LIVE <-> BLIND -> FLATTENING -> HALTED),
-// UTC midnight daily reset, and graceful SIGINT/SIGTERM shutdown.
+// Default mode streams real-time allMids + userFills over HyperliquidWsFeed into
+// core::EventBus::wait_and_drain(), with periodic REST clearinghouse reconciliation
+// and --rest-only polling fallback.
 class HyperliquidRunner {
  public:
   struct Config {
     bool mainnet{false};        // default: testnet
     bool allow_mainnet{false};  // requires explicit --i-understand-mainnet or PROPR_ALLOW_MAINNET=1
     bool dry_run{false};        // sign all orders locally, never POST /exchange
-    int poll_ms{2000};          // REST allMids poll interval (clamped >= 250ms)
-    int reconcile_every{5};     // sync clearinghouseState every N polls
+    bool use_ws{true};          // true = real-time WebSocket stream, false = REST polling fallback
+    int poll_ms{2000};          // REST poll interval (used when use_ws == false; clamped >= 250ms)
+    int reconcile_ms{10000};    // periodic clearinghouseState reconcile interval in WS mode
+    int reconcile_every{5};     // sync clearinghouseState every N polls in REST mode
     int max_polls{0};           // 0 = run until SIGINT/SIGTERM or kill-switch trip
     std::string asset{"BTC"};
     std::string strategy_name;
@@ -27,8 +30,11 @@ class HyperliquidRunner {
 
   HyperliquidRunner(config::RuntimeConfig cfg, Config rc);
 
-  // Read-only connectivity smoke test (POST /info meta + allMids). No private key needed.
+  // Read-only REST connectivity smoke test (POST /info meta + allMids). No private key needed.
   static int run_info_check(bool mainnet = false);
+
+  // Read-only WebSocket streaming smoke test (wss://.../ws allMids). No private key needed.
+  static int run_ws_check(bool mainnet = false, int seconds = 6, std::string_view asset = "BTC");
 
   // Run live/dry-run session. Returns 0 on clean shutdown, non-zero on error or kill-switch trip.
   int run();

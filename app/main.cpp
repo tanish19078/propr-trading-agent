@@ -19,11 +19,11 @@ namespace {
 
 void usage() {
   std::cout <<
-      "usage: propr_agent [--config PATH] [--sim | --bench | --live-hl | --hl-info-check]\n"
+      "usage: propr_agent [--config PATH] [--sim | --bench | --live-hl | --hl-info-check | --hl-ws-check]\n"
       "                   [--ticks N] [--seed S] [--strategy NAME] [--params PATH]\n"
       "                   [--journal PATH] [--gen-sample TICKS OUT.csv]\n"
-      "                   [--dry-run] [--mainnet --i-understand-mainnet]\n"
-      "                   [--poll-ms N] [--max-polls N] [--asset COIN]\n"
+      "                   [--dry-run] [--rest-only] [--mainnet --i-understand-mainnet]\n"
+      "                   [--poll-ms N] [--max-polls N] [--ws-seconds N] [--asset COIN]\n"
       "\n"
       "  --config PATH            YAML config file (default: config/runtime.yaml)\n"
       "  --sim                    Run offline simulator session (default mode)\n"
@@ -34,14 +34,17 @@ void usage() {
       "  --params PATH            Strategy YAML params override\n"
       "  --journal PATH           SQLite journal path (default: :memory:)\n"
       "  --gen-sample TICKS PATH  Generate deterministic synthetic CSV data\n"
-      "  --hl-info-check          Read-only Hyperliquid /info smoke test (no key required)\n"
-      "  --live-hl                Run live Hyperliquid Perps session (default: testnet)\n"
+      "  --hl-info-check          Read-only Hyperliquid REST /info smoke test (no key required)\n"
+      "  --hl-ws-check            Read-only Hyperliquid WebSocket allMids smoke test (no key required)\n"
+      "  --ws-seconds N           Duration in seconds for --hl-ws-check (default: 6)\n"
+      "  --live-hl                Run live Hyperliquid Perps session (default: testnet + WebSocket)\n"
+      "  --rest-only              Use REST polling instead of WebSocket in --live-hl mode\n"
       "  --dry-run                Sign Hyperliquid actions locally without POST /exchange\n"
       "  --mainnet                Target Hyperliquid mainnet (requires --i-understand-mainnet)\n"
       "  --i-understand-mainnet   Explicit safety opt-in required alongside --mainnet\n"
-      "  --poll-ms N              Hyperliquid REST poll interval in ms (default: 2000)\n"
-      "  --max-polls N            Stop after N polls (default: 0 = unlimited)\n"
-      "  --asset COIN             Target perp symbol for --live-hl (default: BTC)\n";
+      "  --poll-ms N              REST poll interval in ms for --rest-only (default: 2000)\n"
+      "  --max-polls N            Stop after N ticks/polls (default: 0 = unlimited)\n"
+      "  --asset COIN             Target perp symbol for --live-hl / --hl-ws-check (default: BTC)\n";
 }
 
 int run_benchmarks(const propr::config::RuntimeConfig& cfg) {
@@ -130,11 +133,14 @@ int main(int argc, char** argv) {
   bool bench = false;
   bool live_hl = false;
   bool hl_info_check = false;
+  bool hl_ws_check = false;
   bool dry_run = false;
+  bool rest_only = false;
   bool mainnet = false;
   bool allow_mainnet = false;
   int poll_ms = 2000;
   int max_polls = 0;
+  int ws_seconds = 6;
   std::string asset = "BTC";
   int sim_ticks = 2000;
   std::uint64_t sim_seed = 42;
@@ -153,6 +159,12 @@ int main(int argc, char** argv) {
       live_hl = true;
     } else if (a == "--hl-info-check") {
       hl_info_check = true;
+    } else if (a == "--hl-ws-check") {
+      hl_ws_check = true;
+    } else if (a == "--ws-seconds" && i + 1 < argc) {
+      ws_seconds = std::stoi(argv[++i]);
+    } else if (a == "--rest-only") {
+      rest_only = true;
     } else if (a == "--dry-run") {
       dry_run = true;
     } else if (a == "--mainnet") {
@@ -193,6 +205,15 @@ int main(int argc, char** argv) {
 #endif
   }
 
+  if (hl_ws_check) {
+#ifdef PROPR_HAS_HYPERLIQUID
+    return propr::venue::HyperliquidRunner::run_ws_check(mainnet, ws_seconds, asset);
+#else
+    std::cerr << "Hyperliquid support was not compiled in (requires libcurl + OpenSSL).\n";
+    return 2;
+#endif
+  }
+
   if (gen_ticks > 0) {
     if (!propr::app::SimRunner::write_sample_csv(gen_ticks, sim_seed, gen_out)) {
       std::cerr << "failed to write sample CSV: " << gen_out << "\n";
@@ -219,6 +240,7 @@ int main(int argc, char** argv) {
         .mainnet = mainnet,
         .allow_mainnet = allow_mainnet,
         .dry_run = dry_run,
+        .use_ws = !rest_only,
         .poll_ms = poll_ms,
         .max_polls = max_polls,
         .asset = asset,
