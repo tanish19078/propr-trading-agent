@@ -1,0 +1,293 @@
+#include "propr/venue/hyperliquid_ws_feed.h"
+
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <chrono>
+
+#include "propr/core/decimal.h"
+#include "propr/log/logger.h"
+
+namespace propr::venue {
+
+namespace {
+
+std::string truncate_dec(std::string_view s, int max_scale) {
+  while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
+  while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.remove_suffix(1);
+  const std::size_t dot = s.find('.');
+  if (dot == std::string_view::npos) return std::string(s);
+  const std::size_t max_len = dot + 1 + static_cast<std::size_t>(max_scale);
+  if (s.size() <= max_len) return std::string(s);
+  return std::string(s.substr(0, max_len));
+}
+
+core::Result<core::Price> parse_ws_price(std::string_view s) {
+  auto r = core::parse_price_micro(s);
+  if (r.has_value()) return r;
+  return core::parse_price_micro(truncate_dec(s, 6));
+}
+
+core::Result<core::Money> parse_ws_money(std::string_view s) {
+  auto r = core::parse_money_micro(s);
+  if (r.has_value()) return r;
+  return core::parse_money_micro(truncate_dec(s, 6));
+}
+
+core::Result<core::Qty> parse_ws_qty(std::string_view s) {
+  auto r = core::parse_qty_nano(s);
+  if (r.has_value()) return r;
+  return core::parse_qty_nano(truncate_dec(s, 9));
+}
+
+std::string jstr(const nlohmann::json& obj, const char* key) {
+  const auto it = obj.find(key);
+  if (it == obj.end() || it->is_null()) return {};
+  if (it->is_string()) return it->get<std::string>();
+  return it->dump();
+}
+
+}  // namespace
+
+WsParseStats parse_hl_ws_message(std::string_view text,
+                                 std::string_view asset_filter,
+                                 core::Nanos now_ns,
+                                 core::EventBus& bus,
+                                 std::unordered_set<std::uint64_t>* seen_tids) {
+  WsParseStats stats;
+  nlohmann::json j;
+  try {
+    j = nlohmann::json::parse(text);
+  } catch (const std::exception&) {
+    return stats;
+  }
+  if (!j.is_object()) return stats;
+
+  const std::string ch = jstr(j, "channel");
+  if (ch == "pong") {
+    stats.is_pong = true;
+    return stats;
+  }
+  if (ch == "subscriptionResponse") {
+    stats.is_subscription_ack = true;
+    return stats;
+  }
+
+  const auto data_it = j.find("data");
+  if (data_it == j.end() || !data_it->is_object()) return stats;
+  const auto& data = *data_it;
+
+  if (ch == "allMids") {
+    const auto mids_it = data.find("mids");
+    if (mids_it == data.end() || !mids_it->is_object()) return stats;
+    const auto& mids = *mids_it;
+
+    auto emit_mid = [&](const std::string& coin, const nlohmann::json& val) {
+      if (!val.is_string()) return;
+      const auto px = parse_ws_price(val.get_ref<const std::string&>());
+      if (!px.has_value() || *px <= 0) return;
+      schemas::v1::TickV1 tick;
+      tick.base = coin;
+      tick.mark_micro = *px;
+      tick.bid_micro = *px;
+      tick.ask_micro = *px;
+      tick.at_ns = now_ns;
+      bus.publish(std::move(tick));
+      ++stats.ticks_emitted;
+    };
+
+    if (!asset_filter.empty()) {
+      const std::string target(asset_filter);
+      if (const auto it = mids.find(target); it != mids.end()) {
+        emit_mid(target, it.value());
+      }
+    } else {
+      for (auto it = mids.begin(); it != mids.end(); ++it) {
+        emit_mid(it.key(), it.value());
+      }
+    }
+    return stats;
+  }
+
+  if (ch == "userFills") {
+    // Ignore historical replay snapshots sent immediately after subscribing.
+    if (data.value("isSnapshot", false)) return stats;
+    const auto fills_it = data.find("fills");
+    if (fills_it == data.end() || !fills_it->is_array()) return stats;
+
+    for (const auto& f : *fills_it) {
+      if (!f.is_object()) continue;
+      if (seen_tids && f.contains("tid") && f["tid"].is_number_unsigned()) {
+        const auto tid = f["tid"].get<std::uint64_t>();
+        if (seen_tids->size() >= 4096) seen_tids->clear();
+        if (!seen_tids->insert(tid).second) continue;
+      }
+
+      const std::string coin = jstr(f, "coin");
+      if (coin.empty()) continue;
+      const auto px = parse_ws_price(jstr(f, "px"));
+      const auto sz = parse_ws_qty(jstr(f, "sz"));
+      if (!px.has_value() || !sz.has_value() || *px <= 0 || *sz <= 0) continue;
+
+      schemas::v1::FillV1 fill;
+      fill.trade_id = jstr(f, "tid");
+      fill.order_id = jstr(f, "oid");
+      fill.position_id = "hl-" + coin;
+      fill.asset_base = coin;
+      const std::string raw_side = jstr(f, "side");
+      fill.side = (raw_side == "B" || raw_side == "buy") ? "buy" : "sell";
+      fill.quantity_nano = *sz;
+      fill.price_micro = *px;
+      fill.mark_price_at_order_micro = *px;
+      if (const auto fee = parse_ws_money(jstr(f, "fee")); fee.has_value()) {
+        fill.fee_micro = *fee;
+      }
+      if (f.contains("time") && f["time"].is_number_integer()) {
+        fill.at_ns = f["time"].get<std::int64_t>() * 1'000'000LL;
+      } else {
+        fill.at_ns = now_ns;
+      }
+      bus.publish(std::move(fill));
+      ++stats.fills_emitted;
+    }
+    return stats;
+  }
+
+  return stats;
+}
+
+HyperliquidWsFeed::HyperliquidWsFeed(HyperliquidWsConfig cfg,
+                                     WsTransport& transport,
+                                     core::EventBus& bus,
+                                     const core::Clock& clock)
+    : cfg_(std::move(cfg)),
+      ws_(transport),
+      bus_(bus),
+      clock_(clock),
+      url_(cfg_.url_override.empty()
+               ? std::string(cfg_.mainnet ? kHyperliquidMainnetWsUrl : kHyperliquidTestnetWsUrl)
+               : cfg_.url_override) {}
+
+HyperliquidWsFeed::~HyperliquidWsFeed() { stop(); }
+
+void HyperliquidWsFeed::start() {
+  if (worker_.joinable()) return;
+  stop_.store(false, std::memory_order_release);
+  worker_ = std::thread([this] { loop_(); });
+}
+
+void HyperliquidWsFeed::stop() {
+  stop_.store(true, std::memory_order_release);
+  if (worker_.joinable()) {
+    worker_.join();
+  }
+  ws_.close();
+  connected_.store(false, std::memory_order_release);
+}
+
+void HyperliquidWsFeed::sleep_interruptible_ms_(int ms) const {
+  constexpr int kSlice = 50;
+  int rem = std::max(0, ms);
+  while (rem > 0 && !stop_.load(std::memory_order_acquire)) {
+    const int step = std::min(rem, kSlice);
+    std::this_thread::sleep_for(std::chrono::milliseconds(step));
+    rem -= step;
+  }
+}
+
+void HyperliquidWsFeed::loop_() {
+  int backoff_ms = std::max(100, cfg_.reconnect_min_ms);
+  const int max_backoff_ms = std::max(backoff_ms, cfg_.reconnect_max_ms);
+  const int slice_ms = std::clamp(cfg_.poll_slice_ms, 10, 1000);
+  const std::int64_t ping_ns =
+      static_cast<std::int64_t>(std::max(1000, cfg_.ping_interval_ms)) * 1'000'000LL;
+
+  std::unordered_set<std::uint64_t> seen_tids;
+  bool ever_connected = false;
+
+  while (!stop_.load(std::memory_order_acquire)) {
+    auto conn = ws_.connect(url_, 5000);
+    if (!conn.has_value()) {
+      PROPR_LOG_WARN("hyperliquid_ws connect failed ({}): {}; retrying in {} ms",
+                     url_, conn.error().message, backoff_ms);
+      sleep_interruptible_ms_(backoff_ms);
+      backoff_ms = std::min(backoff_ms * 2, max_backoff_ms);
+      continue;
+    }
+
+    // Subscribe to allMids (+ userFills when user address provided).
+    auto sub1 = ws_.send_text(R"({"method":"subscribe","subscription":{"type":"allMids"}})");
+    bool sub_ok = sub1.has_value();
+    if (sub_ok && !cfg_.user_address.empty()) {
+      const std::string uf =
+          R"({"method":"subscribe","subscription":{"type":"userFills","user":")" +
+          cfg_.user_address + R"("}})";
+      sub_ok = ws_.send_text(uf).has_value();
+    }
+    if (!sub_ok) {
+      ws_.close();
+      sleep_interruptible_ms_(backoff_ms);
+      backoff_ms = std::min(backoff_ms * 2, max_backoff_ms);
+      continue;
+    }
+
+    if (ever_connected) {
+      reconnects_.fetch_add(1, std::memory_order_relaxed);
+    }
+    ever_connected = true;
+    backoff_ms = std::max(100, cfg_.reconnect_min_ms);
+    connected_.store(true, std::memory_order_release);
+    bus_.publish(schemas::v1::WsStatusV1{
+        .ws_name = "hyperliquid_ws",
+        .connected = true,
+        .at_ns = clock_.now_ns(),
+    });
+    PROPR_LOG_INFO("hyperliquid_ws connected & subscribed ({})", url_);
+
+    core::Nanos last_ping_ns = clock_.now_ns();
+
+    while (!stop_.load(std::memory_order_acquire)) {
+      const core::Nanos now_ns = clock_.now_ns();
+      if (now_ns - last_ping_ns >= ping_ns) {
+        if (!ws_.send_text(R"({"method":"ping"})").has_value()) {
+          PROPR_LOG_WARN("hyperliquid_ws ping send failed");
+          break;
+        }
+        last_ping_ns = now_ns;
+      }
+
+      const WsPollResult res = ws_.poll_message(slice_ms);
+      if (res.status == WsPollResult::Status::Message) {
+        messages_received_.fetch_add(1, std::memory_order_relaxed);
+        const auto st =
+            parse_hl_ws_message(res.text, cfg_.asset_filter, clock_.now_ns(), bus_, &seen_tids);
+        if (st.ticks_emitted > 0) {
+          ticks_published_.fetch_add(st.ticks_emitted, std::memory_order_relaxed);
+        }
+        if (st.fills_emitted > 0) {
+          fills_published_.fetch_add(st.fills_emitted, std::memory_order_relaxed);
+        }
+      } else if (res.status == WsPollResult::Status::Timeout) {
+        continue;
+      } else {
+        PROPR_LOG_WARN("hyperliquid_ws disconnected: {}", res.error);
+        break;
+      }
+    }
+
+    ws_.close();
+    connected_.store(false, std::memory_order_release);
+    bus_.publish(schemas::v1::WsStatusV1{
+        .ws_name = "hyperliquid_ws",
+        .connected = false,
+        .at_ns = clock_.now_ns(),
+    });
+
+    if (!stop_.load(std::memory_order_acquire)) {
+      sleep_interruptible_ms_(backoff_ms);
+      backoff_ms = std::min(backoff_ms * 2, max_backoff_ms);
+    }
+  }
+}
+
+}  // namespace propr::venue
