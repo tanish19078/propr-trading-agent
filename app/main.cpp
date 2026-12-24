@@ -14,20 +14,27 @@
 #ifdef PROPR_HAS_HYPERLIQUID
 #include "propr/venue/hyperliquid_runner.h"
 #endif
+#ifdef PROPR_HAS_CONTROL
+#include "propr/control/control_runner.h"
+#endif
 
 namespace {
 
 void usage() {
   std::cout <<
-      "usage: propr_agent [--config PATH] [--sim | --bench | --live-hl | --hl-info-check | --hl-ws-check]\n"
+      "usage: propr_agent [--config PATH] [--sim | --bench | --serve | --live-hl | --hl-info-check | --hl-ws-check]\n"
       "                   [--ticks N] [--seed S] [--strategy NAME] [--params PATH]\n"
       "                   [--journal PATH] [--gen-sample TICKS OUT.csv]\n"
-      "                   [--dry-run] [--rest-only] [--mainnet --i-understand-mainnet]\n"
-      "                   [--poll-ms N] [--max-polls N] [--ws-seconds N] [--asset COIN]\n"
+      "                   [--port N] [--bind IP] [--dry-run] [--rest-only]\n"
+      "                   [--mainnet --i-understand-mainnet] [--poll-ms N] [--max-polls N]\n"
+      "                   [--ws-seconds N] [--asset COIN]\n"
       "\n"
       "  --config PATH            YAML config file (default: config/runtime.yaml)\n"
       "  --sim                    Run offline simulator session (default mode)\n"
       "  --bench                  Run hot-path microbenchmarks + 100k-tick throughput\n"
+      "  --serve                  Start local one-click web dashboard & JSON control plane\n"
+      "  --port N                 Control plane HTTP port for --serve (default: 8080)\n"
+      "  --bind IP                Bind address for --serve (default: 127.0.0.1)\n"
       "  --ticks N                Synthetic ticks (default: 2000; 30s logical step)\n"
       "  --seed S                 Seed for synthetic market & simulator RNG\n"
       "  --strategy NAME          Built-in strategy (adaptive, range_mr, momentum, donchian, ma_cross)\n"
@@ -131,6 +138,7 @@ int main(int argc, char** argv) {
   std::string strategy_override, params_override;
   std::string journal_path;
   bool bench = false;
+  bool serve = false;
   bool live_hl = false;
   bool hl_info_check = false;
   bool hl_ws_check = false;
@@ -138,6 +146,8 @@ int main(int argc, char** argv) {
   bool rest_only = false;
   bool mainnet = false;
   bool allow_mainnet = false;
+  std::string bind_addr = "127.0.0.1";
+  std::uint16_t port = 8080;
   int poll_ms = 2000;
   int max_polls = 0;
   int ws_seconds = 6;
@@ -155,6 +165,12 @@ int main(int argc, char** argv) {
       // default offline mode
     } else if (a == "--bench") {
       bench = true;
+    } else if (a == "--serve") {
+      serve = true;
+    } else if (a == "--port" && i + 1 < argc) {
+      port = static_cast<std::uint16_t>(std::stoul(argv[++i]));
+    } else if (a == "--bind" && i + 1 < argc) {
+      bind_addr = argv[++i];
     } else if (a == "--live-hl") {
       live_hl = true;
     } else if (a == "--hl-info-check") {
@@ -233,6 +249,21 @@ int main(int argc, char** argv) {
 
   propr::log::init(cfg.paths.log_path);
   if (bench) return run_benchmarks(cfg);
+
+  if (serve) {
+#ifdef PROPR_HAS_CONTROL
+    propr::control::ControlRunner::Config cc{
+        .bind_addr = bind_addr,
+        .port = port,
+        .allow_mainnet = mainnet && allow_mainnet,
+    };
+    propr::control::ControlRunner runner(std::move(cfg), std::move(cc));
+    return runner.run();
+#else
+    std::cerr << "Control server support was not compiled in (PROPR_ENABLE_CONTROL=OFF).\n";
+    return 2;
+#endif
+  }
 
   if (live_hl) {
 #ifdef PROPR_HAS_HYPERLIQUID
