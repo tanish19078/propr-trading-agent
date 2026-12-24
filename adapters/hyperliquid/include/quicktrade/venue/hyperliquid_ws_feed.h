@@ -6,6 +6,7 @@
 #include <string_view>
 #include <thread>
 #include <unordered_set>
+#include <vector>
 
 #include "quicktrade/core/clock.h"
 #include "quicktrade/core/event_bus.h"
@@ -19,7 +20,8 @@ inline constexpr std::string_view kHyperliquidMainnetWsUrl = "wss://api.hyperliq
 struct HyperliquidWsConfig {
   bool mainnet{false};        // default: testnet
   std::string url_override;   // optional test/proxy wss:// URL override
-  std::string asset_filter;   // non-empty: O(1) filter allMids to this coin only
+  std::string asset_filter;   // optional single-coin filter (backwards-compatible)
+  std::vector<std::string> asset_filters;  // optional multi-coin O(k) allMids filter
   std::string user_address;   // non-empty: also subscribe to userFills
   int ping_interval_ms{25000};
   int poll_slice_ms{100};
@@ -37,10 +39,19 @@ struct WsParseStats {
 // Pure JSON message parser for Hyperliquid WebSocket channels (`allMids`, `userFills`, `pong`).
 // Skips `userFills` historical snapshots (`isSnapshot: true`) and deduplicates by `tid`.
 WsParseStats parse_hl_ws_message(std::string_view text,
+                                 const std::vector<std::string>& asset_filters,
+                                 core::Nanos now_ns,
+                                 core::EventBus& bus,
+                                 std::unordered_set<std::uint64_t>* seen_tids = nullptr);
+
+WsParseStats parse_hl_ws_message(std::string_view text,
                                  std::string_view asset_filter,
                                  core::Nanos now_ns,
                                  core::EventBus& bus,
                                  std::unordered_set<std::uint64_t>* seen_tids = nullptr);
+
+// Split comma-separated asset list (e.g. "BTC,ETH,SOL") into deduplicated uppercase symbols.
+std::vector<std::string> parse_asset_list(std::string_view csv);
 
 // Background Hyperliquid WebSocket feed publishing TickV1, FillV1, and WsStatusV1
 // straight into core::EventBus with automatic keep-alive pings and exponential backoff reconnect.

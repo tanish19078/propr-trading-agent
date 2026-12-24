@@ -184,6 +184,33 @@ TEST(HyperliquidWsFeedTest, ParsesAllMidsUserFillsAndSkipsSnapshotsAndDuplicates
   EXPECT_EQ(fills[1].side, "sell");
 }
 
+TEST(HyperliquidWsFeedTest, ParsesMultiAssetListAndFiltersMultipleCoins) {
+  const auto coins = parse_asset_list(" btc, ETH , sol , BTC ");
+  ASSERT_EQ(coins.size(), 3u);
+  EXPECT_EQ(coins[0], "BTC");
+  EXPECT_EQ(coins[1], "ETH");
+  EXPECT_EQ(coins[2], "SOL");
+  EXPECT_TRUE(parse_asset_list(" ,  ").empty());
+
+  core::EventBus bus;
+  constexpr core::Nanos kNow = 1'700'000'000LL * 1'000'000'000LL;
+  const std::vector<std::string> filter = {"BTC", "SOL"};
+  const auto st = parse_hl_ws_message(
+      R"({"channel":"allMids","data":{"mids":{"BTC":"65000.5","ETH":"3200.25","SOL":"152.75"}}})",
+      filter, kNow, bus);
+  EXPECT_EQ(st.ticks_emitted, 2u);
+
+  std::vector<schemas::v1::TickV1> ticks;
+  bus.drain([&](core::Event& ev) {
+    if (auto* t = std::get_if<schemas::v1::TickV1>(&ev)) ticks.push_back(*t);
+  });
+  ASSERT_EQ(ticks.size(), 2u);
+  EXPECT_EQ(ticks[0].base, "BTC");
+  EXPECT_EQ(ticks[0].mark_micro, 65'000'500'000LL);
+  EXPECT_EQ(ticks[1].base, "SOL");
+  EXPECT_EQ(ticks[1].mark_micro, 152'750'000LL);
+}
+
 TEST(HyperliquidWsFeedTest, StreamsLifecycleReconnectAndShutdownOverEventBus) {
   MockWsTransport mock_ws;
   {

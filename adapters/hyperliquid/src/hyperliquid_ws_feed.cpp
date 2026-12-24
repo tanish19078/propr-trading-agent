@@ -3,6 +3,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 
 #include "quicktrade/core/decimal.h"
@@ -49,8 +50,34 @@ std::string jstr(const nlohmann::json& obj, const char* key) {
 
 }  // namespace
 
+std::vector<std::string> parse_asset_list(std::string_view csv) {
+  std::vector<std::string> out;
+  std::size_t pos = 0;
+  while (pos <= csv.size()) {
+    const std::size_t comma = csv.find(',', pos);
+    std::string_view tok =
+        (comma == std::string_view::npos) ? csv.substr(pos) : csv.substr(pos, comma - pos);
+    while (!tok.empty() && std::isspace(static_cast<unsigned char>(tok.front()))) {
+      tok.remove_prefix(1);
+    }
+    while (!tok.empty() && std::isspace(static_cast<unsigned char>(tok.back()))) {
+      tok.remove_suffix(1);
+    }
+    if (!tok.empty()) {
+      std::string upper(tok);
+      for (char& c : upper) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+      if (std::find(out.begin(), out.end(), upper) == out.end()) {
+        out.push_back(std::move(upper));
+      }
+    }
+    if (comma == std::string_view::npos) break;
+    pos = comma + 1;
+  }
+  return out;
+}
+
 WsParseStats parse_hl_ws_message(std::string_view text,
-                                 std::string_view asset_filter,
+                                 const std::vector<std::string>& asset_filters,
                                  core::Nanos now_ns,
                                  core::EventBus& bus,
                                  std::unordered_set<std::uint64_t>* seen_tids) {
@@ -96,10 +123,11 @@ WsParseStats parse_hl_ws_message(std::string_view text,
       ++stats.ticks_emitted;
     };
 
-    if (!asset_filter.empty()) {
-      const std::string target(asset_filter);
-      if (const auto it = mids.find(target); it != mids.end()) {
-        emit_mid(target, it.value());
+    if (!asset_filters.empty()) {
+      for (const auto& target : asset_filters) {
+        if (const auto it = mids.find(target); it != mids.end()) {
+          emit_mid(target, it.value());
+        }
       }
     } else {
       for (auto it = mids.begin(); it != mids.end(); ++it) {
@@ -154,6 +182,16 @@ WsParseStats parse_hl_ws_message(std::string_view text,
   }
 
   return stats;
+}
+
+WsParseStats parse_hl_ws_message(std::string_view text,
+                                 std::string_view asset_filter,
+                                 core::Nanos now_ns,
+                                 core::EventBus& bus,
+                                 std::unordered_set<std::uint64_t>* seen_tids) {
+  std::vector<std::string> filters;
+  if (!asset_filter.empty()) filters = parse_asset_list(asset_filter);
+  return parse_hl_ws_message(text, filters, now_ns, bus, seen_tids);
 }
 
 HyperliquidWsFeed::HyperliquidWsFeed(HyperliquidWsConfig cfg,
@@ -259,8 +297,13 @@ void HyperliquidWsFeed::loop_() {
       const WsPollResult res = ws_.poll_message(slice_ms);
       if (res.status == WsPollResult::Status::Message) {
         messages_received_.fetch_add(1, std::memory_order_relaxed);
+        const auto filters = !cfg_.asset_filters.empty()
+                                 ? cfg_.asset_filters
+                                 : (cfg_.asset_filter.empty()
+                                        ? std::vector<std::string>{}
+                                        : parse_asset_list(cfg_.asset_filter));
         const auto st =
-            parse_hl_ws_message(res.text, cfg_.asset_filter, clock_.now_ns(), bus_, &seen_tids);
+            parse_hl_ws_message(res.text, filters, clock_.now_ns(), bus_, &seen_tids);
         if (st.ticks_emitted > 0) {
           ticks_published_.fetch_add(st.ticks_emitted, std::memory_order_relaxed);
         }

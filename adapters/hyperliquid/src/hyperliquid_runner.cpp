@@ -7,9 +7,12 @@
 #include <cstdlib>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <thread>
 #include <type_traits>
+#include <unordered_map>
+#include <vector>
 
 #include "quicktrade/account/account.h"
 #include "quicktrade/account/challenge_rules.h"
@@ -106,15 +109,25 @@ int HyperliquidRunner::run_ws_check(bool mainnet, int seconds, std::string_view 
   TlsWsTransport ws;
   core::EventBus bus;
   core::SystemClock clock;
+  const auto coins = parse_asset_list(asset);
   HyperliquidWsConfig wcfg;
   wcfg.mainnet = mainnet;
-  wcfg.asset_filter = std::string(asset);
+  wcfg.asset_filters = coins;
+
+  std::string coins_label = "ALL";
+  if (!coins.empty()) {
+    coins_label.clear();
+    for (std::size_t i = 0; i < coins.size(); ++i) {
+      if (i > 0) coins_label.push_back(',');
+      coins_label.append(coins[i]);
+    }
+  }
 
   HyperliquidWsFeed feed(wcfg, ws, bus, clock);
   std::cout << "--- hyperliquid ws check ---\n"
             << "network: " << (mainnet ? "MAINNET" : "TESTNET") << "\n"
             << "endpoint: " << feed.url() << "\n"
-            << "asset: " << (asset.empty() ? "ALL" : std::string(asset))
+            << "assets: " << coins_label
             << " | duration: " << std::max(1, seconds) << "s\n";
 
   feed.start();
@@ -136,7 +149,7 @@ int HyperliquidRunner::run_ws_check(bool mainnet, int seconds, std::string_view 
                             << (e.connected ? "CONNECTED" : "DISCONNECTED") << "\n";
                 } else if constexpr (std::is_same_v<T, schemas::v1::TickV1>) {
                   ++ticks_seen;
-                  if (ticks_seen <= 5) {
+                  if (ticks_seen <= 10) {
                     std::cout << "  [tick #" << ticks_seen << "] " << e.base << " mid=$"
                               << core::format_price_micro(e.mark_micro) << "\n";
                   }
@@ -205,10 +218,25 @@ int HyperliquidRunner::run() {
           ? rc_.params_path
           : (default_entry != cfg_.strategies.end() ? default_entry->params_path : "");
 
-  auto strategy = strategy::load_strategy(strat_name, params_path);
-  if (!strategy) {
-    std::cerr << "ERROR: failed to load strategy '" << strat_name << "'\n";
-    return 2;
+  std::vector<std::string> coins = parse_asset_list(rc_.asset);
+  if (coins.empty()) coins.push_back("BTC");
+
+  std::string coins_csv;
+  for (std::size_t i = 0; i < coins.size(); ++i) {
+    if (i > 0) coins_csv.push_back(',');
+    coins_csv.append(coins[i]);
+  }
+
+  std::unordered_map<std::string, std::unique_ptr<strategy::Strategy>> strategies;
+  std::string display_strategy_name;
+  for (const auto& coin : coins) {
+    auto s = strategy::load_strategy(strat_name, params_path, coin);
+    if (!s) {
+      std::cerr << "ERROR: failed to load strategy '" << strat_name << "' for " << coin << "\n";
+      return 2;
+    }
+    if (display_strategy_name.empty()) display_strategy_name = s->name();
+    strategies.emplace(coin, std::move(s));
   }
 
   std::cout << "--- hyperliquid session ---\n"
@@ -218,7 +246,7 @@ int HyperliquidRunner::run() {
             << "endpoint: " << exec.base_url() << "\n"
             << "signer: " << exec.signer_address() << "\n"
             << "account: " << exec.user_address() << "\n"
-            << "strategy: " << strategy->name() << " (" << rc_.asset << ")\n";
+            << "strategy: " << display_strategy_name << " (" << coins_csv << ")\n";
 
   g_stop_requested.store(false, std::memory_order_release);
   std::signal(SIGINT, handle_signal);
@@ -302,8 +330,18 @@ int HyperliquidRunner::run() {
 
   // 2. Preflight green-check gates before entering LIVE.
   app::Preflight preflight;
-  preflight.add("asset_in_meta", [&] { return exec.asset_meta(rc_.asset).has_value(); },
-                [&] { return "asset not listed in Hyperliquid meta: " + rc_.asset; });
+  std::string missing_asset;
+  preflight.add("assets_in_meta",
+                [&] {
+                  for (const auto& coin : coins) {
+                    if (!exec.asset_meta(coin).has_value()) {
+                      missing_asset = coin;
+                      return false;
+                    }
+                  }
+                  return true;
+                },
+                [&] { return "asset not listed in Hyperliquid meta: " + missing_asset; });
   preflight.add("rules_loaded",
                 [&] { return rules.max_overall_dd_abs > 0 && rules.max_daily_loss_abs > 0; });
   preflight.add("equity_positive", [&] { return account.equity() > 0; },
@@ -362,8 +400,9 @@ int HyperliquidRunner::run() {
     return false;
   };
 
-  auto on_price_tick = [&](core::Price mid_micro, core::Nanos now_ns) -> bool {
-    auto& st = snap.asset(rc_.asset);
+  auto on_price_tick = [&](const std::string& coin, core::Price mid_micro,
+                           core::Nanos now_ns) -> bool {
+    auto& st = snap.asset(coin);
     st.push(mid_micro, now_ns);
     st.bid = mid_micro;
     st.ask = mid_micro;
@@ -371,15 +410,17 @@ int HyperliquidRunner::run() {
 
     if (check_kill_and_midnight(now_ns)) return true;
 
-    if (sm.allows_new_entries() && !account.has_open_position(rc_.asset)) {
-      if (auto intent = strategy->on_market(snap)) {
+    const auto sit = strategies.find(coin);
+    if (sit != strategies.end() && sm.allows_new_entries() && !account.has_open_position(coin)) {
+      if (auto intent = sit->second->on_market(snap)) {
         if (intent->intent_uuid.empty()) intent->intent_uuid = ulid.next();
         auto decision = engine.evaluate(*intent);
         if (decision.outcome != schemas::v1::RiskOutcomeV1::Reject &&
             decision.command.has_value()) {
           ++intents_sent;
           const auto rep = order_manager.execute(*decision.command);
-          QUICKTRADE_LOG_INFO("hyperliquid exec status={} filled={} avg_px={} detail={}",
+          QUICKTRADE_LOG_INFO("hyperliquid exec coin={} status={} filled={} avg_px={} detail={}",
+                         coin,
                          static_cast<int>(rep.status),
                          core::format_qty_nano(rep.filled_quantity_nano),
                          core::format_price_micro(rep.average_fill_price_micro),
@@ -403,7 +444,7 @@ int HyperliquidRunner::run() {
     core::EventBus bus;
     HyperliquidWsConfig wcfg;
     wcfg.mainnet = rc_.mainnet;
-    wcfg.asset_filter = rc_.asset;
+    wcfg.asset_filters = coins;
     wcfg.user_address = exec.user_address();
 
     HyperliquidWsFeed feed(wcfg, ws, bus, clock);
@@ -442,12 +483,14 @@ int HyperliquidRunner::run() {
                                    core::format_qty_nano(e.quantity_nano),
                                    core::format_price_micro(e.price_micro),
                                    core::format_money_micro(e.fee_micro));
-                    strategy->on_fill(e);
+                    if (const auto sit = strategies.find(e.asset_base); sit != strategies.end()) {
+                      sit->second->on_fill(e);
+                    }
                     need_reconcile = true;
                   } else if constexpr (std::is_same_v<T, schemas::v1::TickV1>) {
-                    if (e.base == rc_.asset) {
+                    if (strategies.find(e.base) != strategies.end()) {
                       last_good_tick_ns = e.at_ns;
-                      if (on_price_tick(e.mark_micro, e.at_ns)) {
+                      if (on_price_tick(e.base, e.mark_micro, e.at_ns)) {
                         halted = true;
                       }
                     }
@@ -540,15 +583,24 @@ int HyperliquidRunner::run() {
         }
       }
 
-      if (const auto pit = mids->find(rc_.asset); pit != mids->end()) {
-        if (on_price_tick(pit->second, now_ns)) break;
+      bool halted_poll = false;
+      for (const auto& coin : coins) {
+        if (const auto pit = mids->find(coin); pit != mids->end()) {
+          if (on_price_tick(coin, pit->second, now_ns)) {
+            halted_poll = true;
+            break;
+          }
+        }
       }
+      if (halted_poll) break;
 
       sleep_interruptible_ms(poll_ms);
     }
   }
 
-  strategy->on_shutdown();
+  for (auto& [_, strat] : strategies) {
+    strat->on_shutdown();
+  }
   std::cout << "--- hyperliquid session ended ---\n"
             << "ticks: " << ticks_processed << " | orders_sent: " << intents_sent
             << " | fills: " << fills
