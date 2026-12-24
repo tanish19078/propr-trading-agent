@@ -14,6 +14,7 @@ option(PROPR_WERROR "Treat warnings as errors" OFF)
 option(PROPR_NATIVE_ARCH "Enable -march=native in Release builds" ON)
 option(PROPR_LTO "Enable link-time optimization in Release builds" ON)
 option(PROPR_ENABLE_HYPERLIQUID "Build optional Hyperliquid Perps live OrderExecutor" ON)
+option(PROPR_ENABLE_CONTROL "Build optional local HTTP control plane and web dashboard" ON)
 
 # --- Dependencies (zero network libraries required for the core system) ------
 
@@ -133,6 +134,23 @@ if(PROPR_ENABLE_HYPERLIQUID)
   endif()
 endif()
 
+# Optional local HTTP control plane + embedded one-click dashboard (zero extra dependencies).
+if(PROPR_ENABLE_CONTROL)
+  file(GLOB PROPR_CONTROL_SRC CONFIGURE_DEPENDS src/control/*.cpp)
+  if(PROPR_CONTROL_SRC)
+    add_library(propr_control STATIC ${PROPR_CONTROL_SRC})
+    target_link_libraries(propr_control PUBLIC propr_core)
+    if(TARGET propr_hyperliquid)
+      target_link_libraries(propr_control PRIVATE propr_hyperliquid)
+      target_compile_definitions(propr_control PRIVATE PROPR_HAS_HYPERLIQUID=1)
+    endif()
+    if(WIN32)
+      target_link_libraries(propr_control PRIVATE ws2_32)
+    endif()
+    message(STATUS "Local HTTP control plane enabled (--serve)")
+  endif()
+endif()
+
 add_subdirectory(app)
 add_subdirectory(backtest)
 
@@ -143,6 +161,9 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release" AND PROPR_LTO)
     set(PROPR_LTO_TARGETS propr_core propr_agent propr_backtest)
     if(TARGET propr_hyperliquid)
       list(APPEND PROPR_LTO_TARGETS propr_hyperliquid)
+    endif()
+    if(TARGET propr_control)
+      list(APPEND PROPR_LTO_TARGETS propr_control)
     endif()
     set_target_properties(${PROPR_LTO_TARGETS}
       PROPERTIES INTERPROCEDURAL_OPTIMIZATION TRUE)
