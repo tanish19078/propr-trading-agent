@@ -81,8 +81,9 @@ any -> HALTED
 - Floating-loss and daily-loss kill switches trip at 70% of headroom consumed.
 - Token bucket reserves dedicated capacity for emergency flattens (`normal` vs `reserved`).
 
-### 7. Venue isolation & mainnet safety
-- `propr_core` must never link `libcurl`, `OpenSSL`, or any network library. `src/venue/*.cpp` is compiled exclusively into the optional `propr_hyperliquid` target (`PROPR_ENABLE_HYPERLIQUID`).
+### 7. Venue & control plane isolation + mainnet safety
+- `propr_core` must never link `libcurl`, `OpenSSL`, or any network library. Live exchange code lives exclusively in `propr_hyperliquid` (`src/venue/`) and the local HTTP dashboard lives exclusively in `propr_control` (`src/control/`).
+- `LocalHttpServer` binds to `127.0.0.1` loopback by default and refuses mainnet sessions via `/api/start` unless the process itself was explicitly started with `--mainnet --i-understand-mainnet` or `PROPR_ALLOW_MAINNET=1`.
 - `HyperliquidExecutor` defaults to Testnet (`https://api.hyperliquid-testnet.xyz`, EIP-712 `source="b"`) and refuses Mainnet unless BOTH `mainnet=true` AND `allow_mainnet=true` (`--mainnet --i-understand-mainnet` or `PROPR_ALLOW_MAINNET=1`).
 - Never hardcode Hyperliquid asset indices; always resolve `(asset_index, sz_decimals)` dynamically via `/info` `{"type":"meta"}`.
 - Use `nlohmann::ordered_json` for `/exchange` payloads so JSON key order matches `pack_order_action` / `pack_cancel_action` MessagePack bytes verbatim.
@@ -90,7 +91,7 @@ any -> HALTED
 
 ## Build, Test, and Verification
 
-All commits must compile cleanly under `-Wall -Wextra -Werror` and pass 100% of `ctest` (currently 91 tests):
+All commits must compile cleanly under `-Wall -Wextra -Werror` and pass 100% of `ctest` (currently 95 tests):
 
 ```bash
 cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DPROPR_WERROR=ON
@@ -102,8 +103,10 @@ ctest --test-dir build --output-on-failure
 ./build/tests/test_strategy_sim
 ./build/tests/test_hyperliquid
 ./build/tests/test_hyperliquid_ws
+./build/tests/test_control_server
 ./build/app/propr_agent --bench
 ./build/app/propr_agent --sim --ticks 3000 --seed 7 --strategy adaptive
 ./build/app/propr_agent --hl-info-check
 ./build/app/propr_agent --hl-ws-check
+./build/app/propr_agent --serve --port 8080
 ```

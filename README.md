@@ -25,9 +25,11 @@ MarketTicks -> Strategy -> RiskEngine -> HMAC-SHA256 OrderCommandV1 -> OrderMana
 | `include/propr/{core,account,risk,exec,schemas,persist,config,log,strategy,sim,app}/` + `src/` | `propr_core` | Zero-network-dep engine, risk core, schemas, SQLite WAL journal, `ExchangeSimulator`, `SimRunner` |
 | `strategies/{adaptive,momentum,range_mr,donchian,ma_cross}/` | `propr_core` | Built-in strategies & YAML parameter configs (statically registered) |
 | `include/propr/venue/` + `src/venue/` | `propr_hyperliquid` *(optional)* | Hyperliquid L1 crypto (Keccak-256, MsgPack, RFC 6979 EIP-712), HTTP/2 `CurlHttpTransport`, RFC 6455 TLS `WsClient`, `HyperliquidWsFeed`, `HyperliquidExecutor`, `HyperliquidRunner` |
-| `app/main.cpp` | `propr_agent` | CLI runner for `--sim`, `--bench`, `--hl-info-check`, `--hl-ws-check`, and `--live-hl` |
+| `include/propr/control/` + `src/control/` | `propr_control` *(optional)* | Zero-dep loopback HTTP/1.1 server, `SessionController` JSON API, embedded one-click web dashboard (`--serve`) |
+| `scripts/` | — | One-click browser launchers ([start.ps1](scripts/start.ps1) for Windows, [start.sh](scripts/start.sh) for Linux/macOS) |
+| `app/main.cpp` | `propr_agent` | CLI runner for `--sim`, `--bench`, `--serve`, `--hl-info-check`, `--hl-ws-check`, and `--live-hl` |
 | `backtest/` | `propr_backtest` | Historical CSV tick feeder + JSON backtest report generator |
-| `tests/{unit,integration}/` | `ctest` (91 tests) | Unit tests, property invariants, kill-switch/simulator drills, strategy comparison, Hyperliquid crypto/HTTP/WS tests |
+| `tests/{unit,integration}/` | `ctest` (95 tests) | Unit tests, property invariants, kill-switch/simulator drills, strategy comparison, Hyperliquid crypto/HTTP/WS tests, control-plane TCP tests |
 | `config/` | — | [runtime.yaml](config/runtime.yaml) risk/strategy defaults and [.env.example](config/.env.example) |
 
 ## Built-in Strategies
@@ -44,7 +46,7 @@ All strategies run over an O(1) prefix-sum mirrored `PriceRing` with exact `__in
 
 ## Benchmarks
 
-Measured with `./build/app/propr_agent --bench` (Release `-O3 -march=native` + LTO, full RiskEngine + HMAC + SQLite WAL + ExchangeSimulator pipeline; **91/91 CTest passing**):
+Measured with `./build/app/propr_agent --bench` (Release `-O3 -march=native` + LTO, full RiskEngine + HMAC + SQLite WAL + ExchangeSimulator pipeline; **95/95 CTest passing**):
 
 | Benchmark | Measured |
 |---|---|
@@ -72,8 +74,24 @@ ctest --test-dir build --output-on-failure
 | `PROPR_NATIVE_ARCH` | `ON` | Enable `-O3 -march=native -fno-math-errno` in Release |
 | `PROPR_LTO` | `ON` | Enable target-scoped LTO on core/app/backtest/hyperliquid in Release |
 | `PROPR_ENABLE_HYPERLIQUID` | `ON` | Build `propr_hyperliquid` when `CURL` + `OpenSSL` are found |
+| `PROPR_ENABLE_CONTROL` | `ON` | Build zero-dep loopback HTTP control plane & one-click web UI (`--serve`) |
 
 Convenience shortcuts via [Makefile](Makefile) (`make test`, `make bench`, `make sim`, `make backtest`, `make hl-info`) and [Dockerfile](Dockerfile) (`docker build -t propr-agent .`) are also included.
+
+## One-Click Web Control Terminal (`--serve`)
+
+Launch the embedded local web dashboard (zero npm/Node/Python build steps, loopback-only `127.0.0.1:8080` by default) with one-click start/stop, strategy & mode selector (`Offline Simulator` or `Hyperliquid Testnet WS`), live SVG equity curve, open positions, live event stream, on-demand 50k benchmark, Testnet ping, and an **Emergency KILL & FLATTEN** button:
+
+```bash
+# Windows (PowerShell): builds if needed, launches server, and opens browser
+.\scripts\start.ps1
+
+# Linux / macOS: builds if needed, launches server, and opens browser
+./scripts/start.sh
+
+# Or directly from the binary:
+./build/app/propr_agent --serve --port 8080
+```
 
 ## Offline Modes
 
@@ -97,6 +115,7 @@ Convenience shortcuts via [Makefile](Makefile) (`make test`, `make bench`, `make
 ./build/tests/test_strategy_sim
 ./build/tests/test_hyperliquid
 ./build/tests/test_hyperliquid_ws
+./build/tests/test_control_server
 ```
 
 ## Hyperliquid Perps Live Adapter (Testnet-First)
@@ -130,6 +149,8 @@ export HYPERLIQUID_PRIVATE_KEY="0x..."
 | `--config PATH` | `config/runtime.yaml` | Risk limits, rules, log/journal paths, and strategy list |
 | `--sim` | *(default mode)* | Run offline synthetic simulator session |
 | `--bench` | `false` | Run microbenchmarks + 100k-tick throughput across all strategies |
+| `--serve` | `false` | Start local loopback HTTP control plane & one-click web UI |
+| `--port N` / `--bind IP` | `8080` / `127.0.0.1` | Listen port and bind address for `--serve` |
 | `--hl-info-check` | `false` | Read-only Hyperliquid REST `/info` (`meta` + `allMids`) smoke check |
 | `--hl-ws-check` | `false` | Read-only Hyperliquid WebSocket `allMids` streaming smoke check |
 | `--ws-seconds N` | `6` | Duration in seconds for `--hl-ws-check` |

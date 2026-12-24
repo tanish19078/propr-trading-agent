@@ -43,6 +43,7 @@ jobs:
           ./build/tests/test_strategy_sim
           ./build/tests/test_hyperliquid
           ./build/tests/test_hyperliquid_ws
+          ./build/tests/test_control_server
 
       - name: Simulator & benchmark smoke (--sim / --bench)
         run: |

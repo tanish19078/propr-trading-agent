@@ -1,5 +1,5 @@
-.PHONY: configure build test sim bench backtest hl-info hl-ws hl-dry-run clean \
-        kill-switch-drill simulator-drill strategy-sim hyperliquid-test format tidy
+.PHONY: configure build test sim bench serve backtest hl-info hl-ws hl-dry-run clean \
+        kill-switch-drill simulator-drill strategy-sim hyperliquid-test control-test format tidy
 
 BUILD_DIR ?= build
 BUILD_TYPE ?= Release
@@ -34,8 +34,14 @@ hyperliquid-test: build
 	$(BUILD_DIR)/tests/test_hyperliquid
 	$(BUILD_DIR)/tests/test_hyperliquid_ws
 
+control-test: build
+	$(BUILD_DIR)/tests/test_control_server
+
 bench: build
 	$(BUILD_DIR)/app/propr_agent --bench
+
+serve: build
+	$(BUILD_DIR)/app/propr_agent --serve --port 8080
 
 sim: build
 	$(BUILD_DIR)/app/propr_agent --sim --ticks 3000 --seed 7 --strategy $(STRATEGY)
