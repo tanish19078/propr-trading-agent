@@ -24,6 +24,7 @@ class SimRunner {
     std::string strategy_name;  // empty = first enabled entry in RuntimeConfig
     std::string params_path;
     std::string journal_path{":memory:"};
+    std::vector<std::string> assets;  // empty = {"BTC"}
     int taker_fee_bps{8};
     int slippage_bps{5};
     bool close_at_end{false};
@@ -111,6 +112,14 @@ class SimRunner {
   // Generate a deterministic synthetic tick series.
   static std::vector<schemas::v1::TickV1> make_synthetic_ticks(
       int ticks, std::uint64_t seed, core::Nanos step_ns = 30LL * 1'000'000'000LL);
+
+  // Generate an interleaved deterministic multi-asset tick series (e.g. BTC, ETH, SOL).
+  static std::vector<schemas::v1::TickV1> make_multi_asset_ticks(
+      int ticks_per_asset, std::uint64_t seed, const std::vector<std::string>& assets,
+      core::Nanos step_ns = 30LL * 1'000'000'000LL);
+
+  // Split comma-separated asset list (e.g. "BTC,ETH,SOL") into deduplicated uppercase symbols.
+  static std::vector<std::string> parse_asset_list(std::string_view csv);
 
   // Write deterministic synthetic CSV (ts_ns,base,mark_price).
   static bool write_sample_csv(long long ticks, std::uint64_t seed,

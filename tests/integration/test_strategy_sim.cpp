@@ -8,6 +8,8 @@
 #include <vector>
 
 #include "integration/sim_harness.h"
+#include "quicktrade/app/sim_runner.h"
+#include "quicktrade/config/config.h"
 
 using namespace quicktrade::simharness;
 
@@ -70,4 +72,27 @@ TEST(StrategySim, CompareAcrossRegimes) {
         << r.strategy << " let the kill switch flatten the account in regime "
         << r.regime << " (net_pnl=" << money(r.net_pnl) << ")";
   }
+}
+
+TEST(StrategySim, MultiAssetPortfolioSimSurvivesAndTradesAcrossCoins) {
+  quicktrade::config::RuntimeConfig cfg;
+  cfg.rules.initial_balance = quicktrade::core::usdc(5000);
+  cfg.rules.profit_target = quicktrade::core::usdc(500);
+  cfg.rules.max_overall_dd = quicktrade::core::usdc(300);
+  cfg.rules.max_daily_loss = quicktrade::core::usdc(200);
+  cfg.strategies = {{.name = "adaptive", .params_path = "", .enabled = true}};
+
+  const auto coins = quicktrade::app::SimRunner::parse_asset_list("btc, ETH , sol, BTC");
+  ASSERT_EQ(coins.size(), 3u);
+  auto ticks = quicktrade::app::SimRunner::make_multi_asset_ticks(800, 7, coins);
+  ASSERT_EQ(ticks.size(), 2400u);
+
+  quicktrade::app::SimRunner runner(
+      cfg, {.strategy_name = "adaptive", .assets = coins, .close_at_end = true});
+  bool ok = false;
+  const auto sum = runner.run_ticks(ticks, &ok);
+  EXPECT_TRUE(ok);
+  EXPECT_EQ(sum.ticks, 2400u);
+  EXPECT_FALSE(sum.kill_switch_tripped);
+  EXPECT_GT(sum.intents_approved, 0u);
 }

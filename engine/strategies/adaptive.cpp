@@ -43,7 +43,15 @@ std::string resolve_child_params(const std::string& parent_path,
 
 class Adaptive final : public Strategy {
  public:
+  Adaptive() : trend_(make_momentum()), range_(make_range_mr()) {}
+
   const char* name() const override { return "adaptive"; }
+
+  void set_asset_base(std::string_view asset) override {
+    params_.asset_base = std::string(asset);
+    if (trend_) trend_->set_asset_base(asset);
+    if (range_) range_->set_asset_base(asset);
+  }
 
   bool on_init(const std::string& params_path) override {
     try {
@@ -72,7 +80,10 @@ class Adaptive final : public Strategy {
     range_ = make_range_mr();
     const std::string mom_path = resolve_child_params(params_path, params_.momentum_params);
     const std::string rng_path = resolve_child_params(params_path, params_.range_mr_params);
-    return trend_->on_init(mom_path) && range_->on_init(rng_path);
+    if (!trend_->on_init(mom_path) || !range_->on_init(rng_path)) return false;
+    trend_->set_asset_base(params_.asset_base);
+    range_->set_asset_base(params_.asset_base);
+    return true;
   }
 
   std::optional<IntentV1> on_market(const MarketSnapshot& snap) override {

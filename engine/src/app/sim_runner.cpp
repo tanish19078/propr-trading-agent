@@ -1,10 +1,13 @@
 #include "quicktrade/app/sim_runner.h"
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <fstream>
 #include <iostream>
+#include <memory>
+#include <unordered_map>
 
 #include "quicktrade/account/account.h"
 #include "quicktrade/account/challenge_rules.h"
@@ -73,6 +76,80 @@ std::vector<schemas::v1::TickV1> SimRunner::make_synthetic_ticks(
     tick.at_ns = t;
     out.push_back(std::move(tick));
     t += step_ns;
+  }
+  return out;
+}
+
+std::vector<schemas::v1::TickV1> SimRunner::make_multi_asset_ticks(
+    int ticks_per_asset, std::uint64_t seed, const std::vector<std::string>& assets,
+    core::Nanos step_ns) {
+  if (assets.size() <= 1) {
+    auto single = make_synthetic_ticks(ticks_per_asset, seed, step_ns);
+    if (assets.size() == 1 && !assets[0].empty() && assets[0] != "BTC") {
+      for (auto& t : single) t.base = assets[0];
+    }
+    return single;
+  }
+  std::vector<schemas::v1::TickV1> out;
+  if (ticks_per_asset <= 0) return out;
+  out.reserve(static_cast<std::size_t>(ticks_per_asset) * assets.size());
+
+  std::vector<double> prices(assets.size(), 100.0);
+  std::vector<std::uint64_t> rngs(assets.size(), 0);
+  for (std::size_t a = 0; a < assets.size(); ++a) {
+    if (assets[a] == "BTC") prices[a] = 60000.0;
+    else if (assets[a] == "ETH") prices[a] = 3200.0;
+    else if (assets[a] == "SOL") prices[a] = 150.0;
+    else prices[a] = 50.0 + static_cast<double>(a * 25);
+    rngs[a] = seed ^ (0x5eedULL + a * 0x9E3779B97F4A7C15ULL);
+  }
+
+  std::uint64_t shared_rng = seed ^ 0xBADC0FFEULL;
+  core::Nanos t = 1'700'000'000LL * 1'000'000'000LL;
+  for (int i = 0; i < ticks_per_asset; ++i) {
+    const double market_shock = 0.0008 * box_muller(shared_rng);
+    for (std::size_t a = 0; a < assets.size(); ++a) {
+      const double drift = (((i + static_cast<int>(a * 170)) / 500) % 2 == 0) ? 0.00005 : -0.00004;
+      const double idio = 0.0010 * box_muller(rngs[a]);
+      prices[a] *= (1.0 + drift + market_shock + idio);
+      if (prices[a] < 1.0) prices[a] = 1.0;
+
+      schemas::v1::TickV1 tick;
+      tick.base = assets[a];
+      tick.mark_micro = static_cast<core::Price>(prices[a] * core::kMicroPerUnit);
+      tick.bid_micro = tick.mark_micro;
+      tick.ask_micro = tick.mark_micro;
+      tick.at_ns = t + static_cast<core::Nanos>(a * 1'000'000LL);
+      out.push_back(std::move(tick));
+    }
+    t += step_ns;
+  }
+  return out;
+}
+
+std::vector<std::string> SimRunner::parse_asset_list(std::string_view csv) {
+  std::vector<std::string> out;
+  std::size_t pos = 0;
+  while (pos <= csv.size()) {
+    const std::size_t comma = csv.find(',', pos);
+    std::string_view tok =
+        (comma == std::string_view::npos) ? csv.substr(pos) : csv.substr(pos, comma - pos);
+    while (!tok.empty() && std::isspace(static_cast<unsigned char>(tok.front()))) {
+      tok.remove_prefix(1);
+    }
+    while (!tok.empty() && std::isspace(static_cast<unsigned char>(tok.back()))) {
+      tok.remove_suffix(1);
+    }
+    if (!tok.empty()) {
+      std::string upper;
+      upper.reserve(tok.size());
+      for (char c : tok) upper.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
+      if (std::find(out.begin(), out.end(), upper) == out.end()) {
+        out.push_back(std::move(upper));
+      }
+    }
+    if (comma == std::string_view::npos) break;
+    pos = comma + 1;
   }
   return out;
 }
@@ -197,8 +274,23 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
           ? rc_.params_path
           : (default_entry != cfg_.strategies.end() ? default_entry->params_path : "");
 
-  auto strategy = strategy::load_strategy(strat_name, params_path);
-  if (!strategy) return sum;
+  const std::string primary_asset =
+      (!ticks.empty() && !ticks.front().base.empty())
+          ? ticks.front().base
+          : (!rc_.assets.empty() ? rc_.assets.front() : "BTC");
+  auto primary_strategy = strategy::load_strategy(strat_name, params_path, primary_asset);
+  if (!primary_strategy) return sum;
+
+  std::unordered_map<std::string, std::unique_ptr<strategy::Strategy>> strategies;
+  const std::string resolved_strategy_name = primary_strategy->name();
+  strategies.emplace(primary_asset, std::move(primary_strategy));
+  for (const auto& coin : rc_.assets) {
+    if (!coin.empty() && strategies.find(coin) == strategies.end()) {
+      auto s = strategy::load_strategy(strat_name, params_path, coin);
+      if (!s) return sum;
+      strategies.emplace(coin, std::move(s));
+    }
+  }
 
   Preflight preflight;
   preflight.add("rules_loaded", [&] {
@@ -214,7 +306,7 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
   }
   sm.transition(AppState::Live);
 
-  sum.strategy = strategy->name();
+  sum.strategy = resolved_strategy_name;
   sum.ticks = ticks.size();
   sum.initial_equity_micro = account.equity();
   sum.low_equity_micro = sum.initial_equity_micro;
@@ -222,6 +314,7 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
   strategy::MarketSnapshot snap;
   std::string cached_base;
   strategy::MarketSnapshot::AssetState* cached_state = nullptr;
+  strategy::Strategy* cached_strategy = nullptr;
   std::int64_t next_day_ns = (start_ns / core::Clock::kNsPerDay + 1) * core::Clock::kNsPerDay;
   auto metrics = account.fast_metrics();
   bool acct_dirty = false;
@@ -238,9 +331,13 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
             [&](auto&& e) {
               using T = std::decay_t<decltype(e)>;
               if constexpr (std::is_same_v<T, schemas::v1::FillV1>) {
-                strategy->on_fill(e);
+                if (const auto it = strategies.find(e.asset_base); it != strategies.end()) {
+                  it->second->on_fill(e);
+                }
               } else if constexpr (std::is_same_v<T, schemas::v1::PositionUpdateV1>) {
-                strategy->on_position(e);
+                if (const auto it = strategies.find(e.asset_base); it != strategies.end()) {
+                  it->second->on_position(e);
+                }
               }
             },
             ev);
@@ -250,6 +347,12 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
     if (!cached_state || t.base != cached_base) [[unlikely]] {
       cached_base = t.base;
       cached_state = &snap.asset(t.base);
+      auto sit = strategies.find(t.base);
+      if (sit == strategies.end()) {
+        auto s = strategy::load_strategy(strat_name, params_path, t.base);
+        if (s) sit = strategies.emplace(t.base, std::move(s)).first;
+      }
+      cached_strategy = (sit != strategies.end()) ? sit->second.get() : nullptr;
     }
     cached_state->push(t.mark_micro, t.at_ns);
     if (t.bid_micro > 0) cached_state->bid = t.bid_micro;
@@ -289,9 +392,11 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
     }
     last_checked_equity = metrics.equity;
 
-    if (metrics.open_positions == 0 ||
-        (snap.by_base.size() > 1 && !account.has_open_position(t.base))) {
-      if (auto intent = strategy->on_market(snap)) [[unlikely]] {
+    const bool can_enter = (strategies.size() <= 1)
+                               ? (metrics.open_positions == 0)
+                               : !account.has_open_position(t.base);
+    if (cached_strategy && can_enter) {
+      if (auto intent = cached_strategy->on_market(snap)) [[unlikely]] {
         ++sum.intents_emitted;
         if (intent->intent_uuid.empty()) intent->intent_uuid = ulid.next();
         auto d = engine.evaluate(*intent);
@@ -310,7 +415,9 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
     simulator.close_all_at_mark();
   }
   journal.commit_batch();
-  strategy->on_shutdown();
+  for (auto& [_, strat] : strategies) {
+    strat->on_shutdown();
+  }
 
   const auto end_snap = account.snapshot();
   sum.fills = simulator.fills_emitted();
@@ -338,7 +445,9 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
 }
 
 int SimRunner::run() {
-  auto ticks = make_synthetic_ticks(rc_.ticks, rc_.seed);
+  const std::vector<std::string> coins =
+      rc_.assets.empty() ? std::vector<std::string>{"BTC"} : rc_.assets;
+  auto ticks = make_multi_asset_ticks(rc_.ticks, rc_.seed, coins);
   bool ok = false;
   const Summary s = run_ticks(ticks, &ok);
   if (!ok) {
@@ -346,8 +455,15 @@ int SimRunner::run() {
     return 1;
   }
 
+  std::string coins_csv;
+  for (std::size_t i = 0; i < coins.size(); ++i) {
+    if (i > 0) coins_csv.push_back(',');
+    coins_csv.append(coins[i]);
+  }
+
   std::cout << "--- sim session ---\n"
             << "strategy: " << s.strategy << "\n"
+            << "assets: " << coins_csv << "\n"
             << "ticks_driven: " << s.ticks << "\n"
             << "final_state: " << s.final_state << "\n"
             << "kill_switch_armed: " << (s.kill_switch_tripped ? "true" : "false")

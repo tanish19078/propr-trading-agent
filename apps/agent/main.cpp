@@ -51,7 +51,7 @@ void usage() {
       "  --i-understand-mainnet   Explicit safety opt-in required alongside --mainnet\n"
       "  --poll-ms N              REST poll interval in ms for --rest-only (default: 2000)\n"
       "  --max-polls N            Stop after N ticks/polls (default: 0 = unlimited)\n"
-      "  --asset COIN             Target perp symbol for --live-hl / --hl-ws-check (default: BTC)\n";
+      "  --asset/--assets COINS   Comma-separated perp symbols (default: BTC; e.g. BTC,ETH,SOL)\n";
 }
 
 int run_benchmarks(const quicktrade::config::RuntimeConfig& cfg) {
@@ -191,7 +191,7 @@ int main(int argc, char** argv) {
       poll_ms = std::stoi(argv[++i]);
     } else if (a == "--max-polls" && i + 1 < argc) {
       max_polls = std::stoi(argv[++i]);
-    } else if (a == "--asset" && i + 1 < argc) {
+    } else if ((a == "--asset" || a == "--assets") && i + 1 < argc) {
       asset = argv[++i];
     } else if (a == "--ticks" && i + 1 < argc) {
       sim_ticks = std::stoi(argv[++i]);
@@ -293,6 +293,7 @@ int main(int argc, char** argv) {
       .strategy_name = strategy_override,
       .params_path = params_override,
       .journal_path = journal_path.empty() ? ":memory:" : journal_path,
+      .assets = quicktrade::app::SimRunner::parse_asset_list(asset),
   };
   quicktrade::app::SimRunner runner(std::move(cfg), std::move(rc));
   return runner.run();

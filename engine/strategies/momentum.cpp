@@ -39,6 +39,7 @@ struct Params {
 class Momentum final : public Strategy {
  public:
   const char* name() const override { return "momentum"; }
+  void set_asset_base(std::string_view asset) override { params_.asset_base = std::string(asset); }
 
   bool on_init(const std::string& params_path) override {
     try {

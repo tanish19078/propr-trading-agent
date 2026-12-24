@@ -40,6 +40,7 @@ constexpr double bps(double v) noexcept { return v * 0.0001; }
 class RangeMR final : public Strategy {
  public:
   const char* name() const override { return "range_mr"; }
+  void set_asset_base(std::string_view asset) override { params_.asset_base = std::string(asset); }
 
   bool on_init(const std::string& params_path) override {
     try {
