@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <type_traits>
 
 #if defined(__SHA__) && defined(__SSE4_1__)
 #include <immintrin.h>
@@ -57,15 +58,21 @@ inline void write_hex(const std::uint8_t* data, std::size_t n, char* out) noexce
 
 // Per-thread 1-entry HMAC key cache storing pre-hashed ipad and opad midstates.
 // Cuts SHA-256 block compressions in half for repeated signs/verifies under the
-// same session secret.
+// same session secret. Kept trivially destructible and allocation-free so
+// worker-thread teardown never invokes heap destructors or TLS atexit hooks.
 struct HmacKeyCache {
-  std::string key;
+  static constexpr std::size_t kMaxCachedKey = 128;
+  char key_buf[kMaxCachedKey]{};
+  std::size_t key_len{0};
   Sha256 inner_base;
   Sha256 outer_base;
   bool valid{false};
 
   void prepare(std::string_view k_sv) noexcept {
-    if (valid && key == k_sv) return;
+    if (valid && k_sv.size() == key_len &&
+        (key_len == 0 || std::memcmp(key_buf, k_sv.data(), key_len) == 0)) {
+      return;
+    }
     constexpr std::size_t kBlock = 64;
     std::uint8_t k[kBlock] = {0};
     if (k_sv.size() > kBlock) {
@@ -83,10 +90,18 @@ struct HmacKeyCache {
     inner_base.update(ipad, kBlock);
     outer_base = Sha256{};
     outer_base.update(opad, kBlock);
-    key.assign(k_sv.data(), k_sv.size());
-    valid = true;
+    if (k_sv.size() <= kMaxCachedKey) {
+      if (!k_sv.empty()) std::memcpy(key_buf, k_sv.data(), k_sv.size());
+      key_len = k_sv.size();
+      valid = true;
+    } else {
+      key_len = 0;
+      valid = false;
+    }
   }
 };
+
+static_assert(std::is_trivially_destructible_v<HmacKeyCache>);
 
 thread_local HmacKeyCache g_hmac_cache;
 
