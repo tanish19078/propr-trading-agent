@@ -24,10 +24,10 @@ MarketTicks -> Strategy -> RiskEngine -> HMAC-SHA256 OrderCommandV1 -> OrderMana
 |---|---|---|
 | `include/propr/{core,account,risk,exec,schemas,persist,config,log,strategy,sim,app}/` + `src/` | `propr_core` | Zero-network-dep engine, risk core, schemas, SQLite WAL journal, `ExchangeSimulator`, `SimRunner` |
 | `strategies/{adaptive,momentum,range_mr,donchian,ma_cross}/` | `propr_core` | Built-in strategies & YAML parameter configs (statically registered) |
-| `include/propr/venue/` + `src/venue/` | `propr_hyperliquid` *(optional)* | Hyperliquid L1 crypto (Keccak-256, MsgPack, RFC 6979 EIP-712), HTTP/2 `CurlHttpTransport`, `HyperliquidExecutor`, `HyperliquidRunner` |
-| `app/main.cpp` | `propr_agent` | CLI runner for `--sim`, `--bench`, `--hl-info-check`, and `--live-hl` |
+| `include/propr/venue/` + `src/venue/` | `propr_hyperliquid` *(optional)* | Hyperliquid L1 crypto (Keccak-256, MsgPack, RFC 6979 EIP-712), HTTP/2 `CurlHttpTransport`, RFC 6455 TLS `WsClient`, `HyperliquidWsFeed`, `HyperliquidExecutor`, `HyperliquidRunner` |
+| `app/main.cpp` | `propr_agent` | CLI runner for `--sim`, `--bench`, `--hl-info-check`, `--hl-ws-check`, and `--live-hl` |
 | `backtest/` | `propr_backtest` | Historical CSV tick feeder + JSON backtest report generator |
-| `tests/{unit,integration}/` | `ctest` (86 tests) | Unit tests, property invariants, kill-switch/simulator drills, strategy comparison, Hyperliquid crypto & mock-HTTP tests |
+| `tests/{unit,integration}/` | `ctest` (91 tests) | Unit tests, property invariants, kill-switch/simulator drills, strategy comparison, Hyperliquid crypto/HTTP/WS tests |
 | `config/` | — | [runtime.yaml](config/runtime.yaml) risk/strategy defaults and [.env.example](config/.env.example) |
 
 ## Built-in Strategies
@@ -44,7 +44,7 @@ All strategies run over an O(1) prefix-sum mirrored `PriceRing` with exact `__in
 
 ## Benchmarks
 
-Measured with `./build/app/propr_agent --bench` (Release `-O3 -march=native` + LTO, full RiskEngine + HMAC + SQLite WAL + ExchangeSimulator pipeline; **86/86 CTest passing**):
+Measured with `./build/app/propr_agent --bench` (Release `-O3 -march=native` + LTO, full RiskEngine + HMAC + SQLite WAL + ExchangeSimulator pipeline; **91/91 CTest passing**):
 
 | Benchmark | Measured |
 |---|---|
@@ -96,26 +96,28 @@ Convenience shortcuts via [Makefile](Makefile) (`make test`, `make bench`, `make
 ./build/tests/test_simulator_drill
 ./build/tests/test_strategy_sim
 ./build/tests/test_hyperliquid
+./build/tests/test_hyperliquid_ws
 ```
 
 ## Hyperliquid Perps Live Adapter (Testnet-First)
 
 `propr_hyperliquid` implements `exec::OrderExecutor` directly against Hyperliquid's L1 Exchange API:
 - **Zero-trust cryptography**: pure C++20 Ethereum Keccak-256 (`0x01` domain pad), deterministic MessagePack serialization matching `hyperliquid-python-sdk` key order, EIP-712 Phantom Agent signing (`chainId=1337`, `source="b"` testnet / `"a"` mainnet), RFC 6979 + EIP-2 low-S secp256k1 signatures, and `OPENSSL_cleanse` key zeroing on destruction.
-- **Persistent HTTP/2 transport**: `CurlHttpTransport` reuses TLS/HTTP2 sessions with `TCP_NODELAY`, `Expect:` disabled, gzip decompression, and strict peer/host verification.
+- **Persistent HTTP/2 + RFC 6455 TLS WebSocket**: `CurlHttpTransport` reuses TLS/HTTP2 sessions for `/info` & `/exchange`, while `HyperliquidWsFeed` streams real-time `allMids` ticks and live `userFills` directly into `core::EventBus::wait_and_drain()` over `OpenSSL::SSL` (with 25s heartbeats, `isSnapshot` filtering, `tid` deduplication, exponential-backoff reconnect, and instant `LIVE -> BLIND` protection on drop).
 - **Exact wire precision & atomic brackets**: resolves asset IDs and `szDecimals` dynamically from `/info` `meta` (handling testnet vs mainnet ID differences automatically), enforces `<= 5` significant figures & `<= 6 - szDecimals` decimals in pure integer math, truncates sizes down to never exceed risk limits, and submits entry + SL + TP atomically via `grouping="normalTpsl"`.
-- **Hard mainnet guard**: defaults to **Testnet** (`https://api.hyperliquid-testnet.xyz`) and refuses **Mainnet** unless BOTH `--mainnet` AND `--i-understand-mainnet` (or `PROPR_ALLOW_MAINNET=1`) are supplied.
+- **Hard mainnet guard**: defaults to **Testnet** (`https://api.hyperliquid-testnet.xyz` / `wss://api.hyperliquid-testnet.xyz/ws`) and refuses **Mainnet** unless BOTH `--mainnet` AND `--i-understand-mainnet` (or `PROPR_ALLOW_MAINNET=1`) are supplied.
 
 ```bash
-# 1. Read-only Hyperliquid Testnet connectivity & asset precision check (no key required)
+# 1. Read-only Hyperliquid Testnet REST & WebSocket smoke checks (no key required)
 ./build/app/propr_agent --hl-info-check
+./build/app/propr_agent --hl-ws-check --asset BTC
 
-# 2. Testnet dry-run: live market data + account reconcile + full EIP-712 signing, zero POST /exchange
+# 2. Testnet dry-run: live WebSocket market data + account reconcile + full EIP-712 signing, zero POST /exchange
 export HYPERLIQUID_PRIVATE_KEY="0x..."
 ./build/app/propr_agent --live-hl --dry-run --asset BTC --strategy adaptive
 
-# 3. Live Hyperliquid Testnet session (default network: https://api.hyperliquid-testnet.xyz)
-./build/app/propr_agent --live-hl --asset BTC --strategy adaptive --poll-ms 2000
+# 3. Live Hyperliquid Testnet session (WebSocket default; pass --rest-only for REST polling fallback)
+./build/app/propr_agent --live-hl --asset BTC --strategy adaptive
 
 # 4. Mainnet (blocked unless explicitly opted in with both flags)
 ./build/app/propr_agent --live-hl --mainnet --i-understand-mainnet --asset BTC
@@ -128,14 +130,17 @@ export HYPERLIQUID_PRIVATE_KEY="0x..."
 | `--config PATH` | `config/runtime.yaml` | Risk limits, rules, log/journal paths, and strategy list |
 | `--sim` | *(default mode)* | Run offline synthetic simulator session |
 | `--bench` | `false` | Run microbenchmarks + 100k-tick throughput across all strategies |
-| `--hl-info-check` | `false` | Read-only Hyperliquid `/info` (`meta` + `allMids`) smoke check |
-| `--live-hl` | `false` | Run live Hyperliquid Perps session (defaults to Testnet) |
+| `--hl-info-check` | `false` | Read-only Hyperliquid REST `/info` (`meta` + `allMids`) smoke check |
+| `--hl-ws-check` | `false` | Read-only Hyperliquid WebSocket `allMids` streaming smoke check |
+| `--ws-seconds N` | `6` | Duration in seconds for `--hl-ws-check` |
+| `--live-hl` | `false` | Run live Hyperliquid Perps session (defaults to Testnet + WebSocket) |
+| `--rest-only` | `false` | Use REST polling instead of WebSocket in `--live-hl` mode |
 | `--dry-run` | `false` | Run full live reconcile + EIP-712 signing without sending `POST /exchange` |
 | `--mainnet` | `false` | Target `https://api.hyperliquid.xyz` (requires `--i-understand-mainnet`) |
 | `--i-understand-mainnet` | `false` | Explicit safety opt-in paired with `--mainnet` |
-| `--asset COIN` | `BTC` | Perp symbol to monitor and trade in `--live-hl` mode |
-| `--poll-ms N` | `2000` | REST poll interval in ms (clamped `>= 250`) |
-| `--max-polls N` | `0` | Exit after `N` polls (`0` = run until `SIGINT`/`SIGTERM` or kill-switch trip) |
+| `--asset COIN` | `BTC` | Perp symbol to monitor and trade in `--live-hl` / `--hl-ws-check` |
+| `--poll-ms N` | `2000` | REST poll interval in ms for `--rest-only` (clamped `>= 250`) |
+| `--max-polls N` | `0` | Exit after `N` ticks/polls (`0` = run until `SIGINT`/`SIGTERM` or kill-switch trip) |
 | `--strategy NAME` | config default | Override strategy (`adaptive`, `momentum`, `range_mr`, `donchian`, `ma_cross`) |
 | `--params PATH` | config default | Override strategy YAML params file |
 | `--journal PATH` | `:memory:` / config | SQLite WAL journal path |

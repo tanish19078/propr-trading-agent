@@ -55,7 +55,8 @@ MarketTicks / Feed  -->  EventBus (lock-free MPSC + event-driven wait_and_drain)
                           ├── sim::ExchangeSimulator (longs, shorts, brackets,
                           │   monotonic breakeven & trailing stops, faults)
                           └── venue::HyperliquidExecutor (optional propr_hyperliquid lib:
-                              Keccak-256 + MsgPack + RFC 6979 EIP-712 + HTTP/2 + normalTpsl)
+                              Keccak-256 + MsgPack + RFC 6979 EIP-712 + HTTP/2 +
+                              RFC 6455 TLS WebSocket EventBus feed + normalTpsl)
 ```
 
 ### 5. State machine (`app::StateMachine`)
@@ -89,7 +90,7 @@ any -> HALTED
 
 ## Build, Test, and Verification
 
-All commits must compile cleanly under `-Wall -Wextra -Werror` and pass 100% of `ctest` (currently 86 tests):
+All commits must compile cleanly under `-Wall -Wextra -Werror` and pass 100% of `ctest` (currently 91 tests):
 
 ```bash
 cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DPROPR_WERROR=ON
@@ -100,7 +101,9 @@ ctest --test-dir build --output-on-failure
 ./build/tests/test_simulator_drill
 ./build/tests/test_strategy_sim
 ./build/tests/test_hyperliquid
+./build/tests/test_hyperliquid_ws
 ./build/app/propr_agent --bench
 ./build/app/propr_agent --sim --ticks 3000 --seed 7 --strategy adaptive
 ./build/app/propr_agent --hl-info-check
+./build/app/propr_agent --hl-ws-check
 ```
