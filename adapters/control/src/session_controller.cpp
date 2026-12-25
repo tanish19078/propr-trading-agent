@@ -36,7 +36,7 @@
 #include "quicktrade/venue/http_transport.h"
 #include "quicktrade/venue/hyperliquid_crypto.h"
 #include "quicktrade/venue/hyperliquid_executor.h"
-#include "quicktrade/venue/hyperliquid_ws_feed.h"
+#include "quicktrade/venue/hyperliquid_session.h"
 #include "quicktrade/venue/ws_client.h"
 #endif
 
@@ -483,428 +483,78 @@ void SessionController::run_hl_loop_(StartSessionRequest req,
   auto signer = venue::HyperliquidSigner::from_hex_key(priv_hex);
   if (!signer.has_value()) {
     push_event_("error", "Invalid private key: " + signer.error().message);
+    std::lock_guard<std::mutex> sl(state_mu_);
+    tel_.app_state = "HALTED";
+    tel_.error_msg = signer.error().message;
+    ++telemetry_version_;
     running_.store(false, std::memory_order_release);
     return;
   }
 
   venue::CurlHttpTransport http;
+  venue::TlsWsTransport ws;
   core::SystemClock clock;
-  venue::HyperliquidConfig hl_cfg;
-  hl_cfg.mainnet = req.mainnet;
-  hl_cfg.allow_mainnet = allow_mainnet_;
-  hl_cfg.dry_run = req.dry_run;
-  hl_cfg.account_address = env_or_empty("HYPERLIQUID_ACCOUNT_ADDRESS");
-  hl_cfg.vault_address = env_or_empty("HYPERLIQUID_VAULT_ADDRESS");
 
-  auto exec_res = venue::HyperliquidExecutor::create(hl_cfg, std::move(*signer), http, clock);
-  if (!exec_res.has_value()) {
-    push_event_("error", exec_res.error().message);
+  venue::HyperliquidSessionConfig scfg;
+  scfg.mainnet = req.mainnet;
+  scfg.allow_mainnet = allow_mainnet_;
+  scfg.dry_run = req.dry_run;
+  scfg.use_ws = true;
+  scfg.reconcile_ms = 10000;
+  scfg.account_address = env_or_empty("HYPERLIQUID_ACCOUNT_ADDRESS");
+  scfg.vault_address = env_or_empty("HYPERLIQUID_VAULT_ADDRESS");
+  scfg.assets = resolve_assets(req);
+  scfg.strategy_name = req.strategy;
+  scfg.params_path = std::move(params_path);
+
+  venue::HyperliquidSessionCallbacks cbs;
+  cbs.on_event = [this](std::string_view level, std::string_view msg) {
+    push_event_(std::string(level), std::string(msg));
+  };
+  cbs.on_telemetry = [this](const venue::HyperliquidSessionSnapshot& s) {
     std::lock_guard<std::mutex> sl(state_mu_);
-    tel_.app_state = "HALTED";
-    tel_.error_msg = exec_res.error().message;
-    ++telemetry_version_;
-    running_.store(false, std::memory_order_release);
-    return;
-  }
-  auto& exec = **exec_res;
-
-  app::StateMachine sm;
-  sm.transition(app::AppState::Reconciling);
-  {
-    std::lock_guard<std::mutex> sl(state_mu_);
-    tel_.app_state = "RECONCILING";
-    ++telemetry_version_;
-  }
-
-  account::Account account(/*thread_safe=*/true);
-  auto meta_n = exec.refresh_meta();
-  auto init_mids = exec.fetch_all_mids();
-  auto init_ch = exec.fetch_clearinghouse_state(account);
-  if (!meta_n.has_value() || !init_mids.has_value() || !init_ch.has_value()) {
-    const std::string err = !meta_n.has_value()    ? meta_n.error().message
-                            : !init_mids.has_value() ? init_mids.error().message
-                                                     : init_ch.error().message;
-    sm.transition(app::AppState::Halted);
-    push_event_("error", "Initial Hyperliquid reconcile failed: " + err);
-    std::lock_guard<std::mutex> sl(state_mu_);
-    tel_.app_state = "HALTED";
-    tel_.error_msg = err;
-    ++telemetry_version_;
-    running_.store(false, std::memory_order_release);
-    return;
-  }
-
-  const auto coins = resolve_assets(req);
-  bool shadow_eq = false;
-  if (account.equity() <= 0 && req.dry_run) {
-    shadow_eq = true;
-    account.apply_account_update(cfg_.rules.initial_balance, 0, 0, 0, cfg_.rules.initial_balance);
-  }
-
-  account::ChallengeRules rules;
-  rules.initial_balance = account.equity() > 0 ? account.equity() : cfg_.rules.initial_balance;
-  rules.profit_target_abs = cfg_.rules.profit_target;
-  rules.max_overall_dd_abs = std::min(cfg_.rules.max_overall_dd, rules.initial_balance);
-  rules.max_daily_loss_abs = std::min(cfg_.rules.max_daily_loss, rules.initial_balance);
-  rules.drawdown_type = "static";
-
-  core::Ulid ulid{static_cast<std::uint64_t>(clock.now_ns())};
-  risk::RateLimiter rate(cfg_.limits.normal_rate_per_min,
-                         cfg_.limits.reserved_rate_per_min, clock);
-  risk::LeverageCap lev(cfg_.limits.max_leverage_btc_eth,
-                        cfg_.limits.max_leverage_other_crypto);
-  risk::SizingPolicy sizing(risk::SizingPolicy::Caps{
-      .max_risk_per_trade_bps = cfg_.limits.max_risk_per_trade_bps,
-      .max_daily_headroom_use_bps = cfg_.limits.max_daily_headroom_use_bps,
-      .max_overall_headroom_use_bps = cfg_.limits.max_overall_headroom_use_bps,
-      .drawdown_throttle_start_bps = cfg_.limits.drawdown_throttle_start_bps,
-      .drawdown_min_scale_bps = cfg_.limits.drawdown_min_scale_bps,
-  });
-  risk::KillSwitch kill(
-      risk::KillSwitch::Tunables{
-          .floating_loss_trip_bps = cfg_.limits.floating_loss_trip_bps,
-          .daily_loss_trip_bps = cfg_.limits.daily_loss_trip_bps,
-          .ws_blind_mode_after_ms = cfg_.limits.ws_blind_mode_after_ms,
-      },
-      clock);
-
-  const std::string secret =
-      cfg_.hmac_secret.empty() ? ("hl-ctrl-" + ulid.next()) : cfg_.hmac_secret;
-  risk::RiskEngine engine(account, rules, sm, kill, rate, lev, sizing, ulid, clock, secret,
-                          {.max_slippage_bps = cfg_.limits.slippage_buffer_bps,
-                           .command_ttl_ms = 5000,
-                           .round_trip_cost_bps = cfg_.limits.round_trip_cost_bps,
-                           .max_open_positions = cfg_.limits.max_open_positions,
-                           .max_portfolio_open_risk_bps = cfg_.limits.max_portfolio_open_risk_bps,
-                           .loss_streak_trigger = cfg_.limits.loss_streak_trigger,
-                           .loss_streak_cooldown_s = cfg_.limits.loss_streak_cooldown_s});
-  engine.set_daily_snapshot(account.equity());
-
-  persist::Journal journal(req.dry_run ? ":memory:" : cfg_.paths.journal_path);
-  const core::Nanos boot_ns = clock.now_ns();
-  const auto wal = journal.reconstruct_state(boot_ns);
-  if (wal.max_hwm_micro > 0) account.raise_high_water_mark(wal.max_hwm_micro);
-  if (wal.daily_reset_matches_utc_day(boot_ns) && wal.last_daily_reset->equity > 0) {
-    engine.set_daily_snapshot(wal.last_daily_reset->equity);
-  } else {
-    const auto as = account.snapshot();
-    journal.write_snapshot({boot_ns, as.balance, as.unrealized_pnl, as.isolated_margin,
-                            as.equity, as.high_water_mark, "daily_reset"});
-  }
-  engine.restore_loss_streak(wal.consecutive_losses, wal.last_loss_ns);
-
-  risk::TrailingStopTracker trail(risk::TrailingStopTracker::Config{
-      .breakeven_trigger_r_bps = cfg_.limits.breakeven_trigger_r_bps,
-      .trail_distance_r_bps = cfg_.limits.trail_distance_r_bps,
-      .round_trip_cost_bps = cfg_.limits.round_trip_cost_bps,
-      .min_amend_bps = 10,
-  });
-  if (auto blob = journal.get_strategy_state("trailing_stops"); blob.has_value()) {
-    (void)trail.deserialize_json(*blob);
-  }
-  exec::OrderManager order_manager(exec, journal, sm, clock, secret);
-  order_manager.retry_unresolved();
-
-  std::unordered_map<std::string, std::unique_ptr<strategy::Strategy>> strategies;
-  bool all_strategies_loaded = true;
-  for (const auto& coin : coins) {
-    auto s = strategy::load_strategy(req.strategy, params_path, coin);
-    if (!s) {
-      all_strategies_loaded = false;
-      break;
+    tel_.app_state = app::to_string(s.app_state);
+    tel_.kill_switch_armed = s.kill_switch_armed;
+    if (s.kill_switch_armed && !s.kill_reason.empty()) tel_.kill_reason = s.kill_reason;
+    tel_.ws_connected = s.ws_connected;
+    tel_.ws_reconnects = s.ws_reconnects;
+    tel_.ticks = s.ticks;
+    tel_.orders_sent = s.orders_sent;
+    tel_.fills = s.fills;
+    tel_.breakeven_moves = s.stops_amended;
+    if (tel_.initial_equity_micro == 0 && s.equity_micro > 0) {
+      tel_.initial_equity_micro = s.equity_micro;
     }
-    strategies.emplace(coin, std::move(s));
-  }
-
-  app::Preflight preflight;
-  std::string missing_coin;
-  preflight.add("assets_in_meta", [&] {
-    for (const auto& coin : coins) {
-      if (!exec.asset_meta(coin).has_value()) {
-        missing_coin = coin;
-        return false;
-      }
-    }
-    return true;
-  });
-  preflight.add("equity_positive", [&] { return account.equity() > 0; });
-  preflight.add("strategies_loaded", [&] { return all_strategies_loaded && !strategies.empty(); });
-  if (auto fail = preflight.run()) {
-    sm.transition(app::AppState::Halted);
-    const std::string detail = missing_coin.empty() ? fail->gate : (fail->gate + " (" + missing_coin + ")");
-    push_event_("error", "Preflight failed: " + detail);
-    std::lock_guard<std::mutex> sl(state_mu_);
-    tel_.app_state = "HALTED";
-    tel_.error_msg = "preflight failed: " + detail;
-    ++telemetry_version_;
-    running_.store(false, std::memory_order_release);
-    return;
-  }
-
-  sm.transition(app::AppState::Live);
-  std::map<std::string, core::Price> latest_prices;
-  for (const auto& coin : coins) {
-    if (const auto it = init_mids->find(coin); it != init_mids->end()) {
-      latest_prices[coin] = it->second;
-    }
-  }
-  core::Price last_px =
-      latest_prices.count(coins.front()) ? latest_prices[coins.front()] : 0;
-
-  auto sync_tel = [&](std::uint64_t ticks_cnt, bool ws_up, std::uint64_t reconnects,
-                      int orders_sent, int fills_cnt) {
-    const auto asnap = account.snapshot();
-    const auto positions = account.open_positions();
-    const core::Price primary_px =
-        latest_prices.count(coins.front()) ? latest_prices[coins.front()] : last_px;
-    std::lock_guard<std::mutex> sl(state_mu_);
-    tel_.app_state = app::to_string(sm.state());
-    tel_.kill_switch_armed = kill.armed();
-    if (kill.armed()) tel_.kill_reason = kill.reason();
-    tel_.ws_connected = ws_up;
-    tel_.ws_reconnects = reconnects;
-    tel_.ticks = ticks_cnt;
-    tel_.orders_sent = orders_sent;
-    tel_.fills = fills_cnt;
-    if (tel_.initial_equity_micro == 0) tel_.initial_equity_micro = asnap.equity;
-    tel_.equity_micro = asnap.equity;
-    tel_.balance_micro = asnap.balance;
-    tel_.hwm_micro = asnap.high_water_mark;
-    tel_.max_dd_micro = std::max(tel_.max_dd_micro, asnap.high_water_mark - asnap.equity);
-    tel_.last_price_micro = primary_px;
-    tel_.asset_prices_micro = latest_prices;
+    tel_.equity_micro = s.equity_micro;
+    tel_.balance_micro = s.balance_micro;
+    tel_.hwm_micro = s.hwm_micro;
+    tel_.max_dd_micro = std::max(tel_.max_dd_micro, s.hwm_micro - s.equity_micro);
+    tel_.last_price_micro = s.primary_price_micro;
+    tel_.asset_prices_micro = s.asset_prices_micro;
     tel_.open_positions.clear();
-    for (const auto& p : positions) {
+    for (const auto& p : s.open_positions) {
       tel_.open_positions.push_back({p.asset.base, std::string(core::to_string(p.side)),
                                      p.quantity, p.entry_price, p.mark_price, p.unrealized_pnl});
     }
-    record_equity_point_(ticks_cnt, asnap.equity, primary_px);
+    if (s.equity_micro > 0 || s.primary_price_micro > 0) {
+      record_equity_point_(s.ticks, s.equity_micro, s.primary_price_micro);
+    }
     ++telemetry_version_;
   };
 
-  sync_tel(0, false, 0, 0, 0);
-  push_event_("ok", "Hyperliquid LIVE (" + std::string(req.mainnet ? "MAINNET" : "TESTNET") +
-                        (req.dry_run ? " DRY-RUN" : "") + ", " + join_csv(coins) + ", equity=$" +
-                        core::format_money_micro(account.equity()) + ")");
+  venue::HyperliquidSession session(cfg_, std::move(scfg), std::move(*signer), http, &ws, clock,
+                                    std::move(cbs));
+  const auto summary = session.run(stop_req_, kill_req_, [this]() {
+    std::lock_guard<std::mutex> sl(state_mu_);
+    return tel_.kill_reason;
+  });
 
-  venue::TlsWsTransport ws;
-  core::EventBus bus;
-  venue::HyperliquidWsConfig wcfg;
-  wcfg.mainnet = req.mainnet;
-  wcfg.asset_filters = coins;
-  wcfg.user_address = exec.user_address();
-  venue::HyperliquidWsFeed feed(wcfg, ws, bus, clock);
-  feed.start();
-
-  strategy::MarketSnapshot snap;
-  bool ws_up = false;
-  bool need_reconcile = false;
-  bool halted = false;
-  int clean_reconciles = 0;
-  std::uint64_t ticks_cnt = 0;
-  int orders_sent = 0;
-  int fills_cnt = 0;
-  core::Nanos last_tick_ns = clock.now_ns();
-  core::Nanos last_rec_ns = last_tick_ns;
-  core::Nanos next_day_ns = core::Clock::next_utc_midnight_ns(last_tick_ns);
-
-  while (!halted && !stop_req_.load(std::memory_order_acquire)) {
-    if (kill_req_.load(std::memory_order_acquire)) {
-      kill.force_arm(schemas::v1::KillSwitchReasonV1::ManualHalt, "ui_emergency_kill");
-      sm.transition(app::AppState::Flattening);
-      order_manager.flatten_all(account);
-      sm.transition(app::AppState::Halted);
-      push_event_("error", "Emergency flatten submitted -> HALTED");
-      halted = true;
-      break;
-    }
-
-    bool batch_dirty = false;
-    bus.wait_and_drain(
-        [&](core::Event& ev) {
-          if (halted) return;
-          std::visit(
-              [&](auto&& e) {
-                using T = std::decay_t<decltype(e)>;
-                if constexpr (std::is_same_v<T, schemas::v1::WsStatusV1>) {
-                  ws_up = e.connected;
-                  batch_dirty = true;
-                  if (!e.connected) {
-                    clean_reconciles = 0;
-                    if (sm.state() == app::AppState::Live) {
-                      sm.transition(app::AppState::Blind);
-                      push_event_("warn", "WebSocket disconnected -> BLIND");
-                    }
-                  } else {
-                    last_tick_ns = clock.now_ns();
-                    need_reconcile = true;
-                    push_event_("ok", "WebSocket connected (" + feed.url() + ")");
-                  }
-                } else if constexpr (std::is_same_v<T, schemas::v1::FillV1>) {
-                  ++fills_cnt;
-                  batch_dirty = true;
-                  if (const auto sit = strategies.find(e.asset_base); sit != strategies.end()) {
-                    sit->second->on_fill(e);
-                  }
-                  need_reconcile = true;
-                  push_event_("ok", "Fill: " + e.side + " " + e.asset_base + " " +
-                                        core::format_qty_nano(e.quantity_nano) + " @ $" +
-                                        core::format_price_micro(e.price_micro));
-                } else if constexpr (std::is_same_v<T, schemas::v1::OrderUpdateV1>) {
-                  if (e.reduce_only && e.oid > 0 && e.status == "open") {
-                    if (const auto ts = trail.get(e.asset_base); ts.has_value()) {
-                      if (ts->sl_cloid.empty() || e.cloid == ts->sl_cloid) {
-                        trail.set_sl_oid(e.asset_base, e.oid, e.cloid);
-                      }
-                    }
-                  }
-                  if (e.status == "filled" || e.status == "triggered" ||
-                      e.status == "canceled" || e.status == "rejected") {
-                    need_reconcile = true;
-                    batch_dirty = true;
-                    push_event_("info", "Order " + e.asset_base + " " + e.status +
-                                            " (oid=" + std::to_string(e.oid) + ")");
-                  }
-                } else if constexpr (std::is_same_v<T, schemas::v1::TickV1>) {
-                  exec.update_mid(e.base, e.mark_micro, e.at_ns);
-                  if (const auto sit = strategies.find(e.base); sit != strategies.end()) {
-                    latest_prices[e.base] = e.mark_micro;
-                    if (e.base == coins.front()) last_px = e.mark_micro;
-                    last_tick_ns = e.at_ns;
-                    ++ticks_cnt;
-                    auto& st = snap.asset(e.base);
-                    st.push(e.mark_micro, e.at_ns);
-                    st.bid = e.mark_micro;
-                    st.ask = e.mark_micro;
-
-                    const auto m = account.fast_metrics();
-                    snap.at_ns = e.at_ns;
-                    snap.equity = m.equity;
-                    snap.overall_headroom =
-                        std::max<core::Money>(m.equity - rules.dd_floor_from(m.high_water_mark), 0);
-                    snap.daily_headroom =
-                        std::max<core::Money>(m.equity - rules.daily_floor_from(engine.daily_snapshot()), 0);
-
-                    if (e.at_ns >= next_day_ns) {
-                      engine.set_daily_snapshot(m.equity);
-                      next_day_ns = core::Clock::next_utc_midnight_ns(e.at_ns);
-                    }
-
-                    if (sm.allows_new_entries()) {
-                      if (const auto new_stop = trail.evaluate_mark(e.base, e.mark_micro);
-                          new_stop.has_value()) {
-                        if (const auto ts = trail.get(e.base); ts.has_value()) {
-                          auto ares = exec.amend_stop_loss(
-                              e.base, ts->side, ts->quantity_nano, *new_stop,
-                              ts->sl_oid > 0 ? std::optional<std::uint64_t>{ts->sl_oid}
-                                             : std::nullopt,
-                              ts->sl_cloid);
-                          if (ares.has_value()) {
-                            trail.confirm_stop_amended(e.base, *new_stop, *ares);
-                            account.set_position_stop(e.base, *new_stop);
-                            journal.put_strategy_state("trailing_stops", trail.serialize_json(),
-                                                       e.at_ns);
-                            push_event_("ok", "SL trailed " + e.base + " -> $" +
-                                                  core::format_price_micro(*new_stop));
-                          }
-                        }
-                      }
-                    }
-
-                    if (sm.allows_new_entries() && !account.has_open_position(e.base)) {
-                      if (auto intent = sit->second->on_market(snap)) {
-                        if (intent->intent_uuid.empty()) intent->intent_uuid = ulid.next();
-                        auto d = engine.evaluate(*intent);
-                        if (d.outcome != schemas::v1::RiskOutcomeV1::Reject &&
-                            d.command.has_value()) {
-                          ++orders_sent;
-                          const auto& cmd = *d.command;
-                          const auto rep = order_manager.execute(cmd);
-                          if (rep.status == schemas::v1::ExecutionStatusV1::Filled ||
-                              rep.status == schemas::v1::ExecutionStatusV1::PartiallyFilled) {
-                            const auto pside = (cmd.position_side == "short")
-                                                   ? core::PositionSide::Short
-                                                   : core::PositionSide::Long;
-                            const core::Price epx = rep.average_fill_price_micro > 0
-                                                        ? rep.average_fill_price_micro
-                                                        : e.mark_micro;
-                            const std::string cl =
-                                (cmd.stop_intent_id.has_value() && !cmd.stop_intent_id->empty())
-                                    ? venue::cloid_from_id(*cmd.stop_intent_id)
-                                    : std::string{};
-                            trail.register_position(e.base, pside, rep.filled_quantity_nano, epx,
-                                                    cmd.stop_trigger_price_micro.value_or(0), 0, cl);
-                            if (cmd.stop_trigger_price_micro.has_value()) {
-                              account.set_position_stop(e.base, *cmd.stop_trigger_price_micro);
-                            }
-                            journal.put_strategy_state("trailing_stops", trail.serialize_json(),
-                                                       e.at_ns);
-                          }
-                          push_event_("info", "Order submitted " + e.base + " (" + rep.detail + ")");
-                          need_reconcile = true;
-                        }
-                      }
-                    }
-                    batch_dirty = true;
-                    if (shadow_eq && ws_up && sm.state() == app::AppState::Blind) {
-                      sm.transition(app::AppState::Live);
-                      push_event_("ok", "WS ticks resumed -> recovered BLIND -> LIVE");
-                    }
-                  }
-                }
-              },
-              ev);
-        },
-        std::chrono::milliseconds(100));
-
-    if (batch_dirty) {
-      sync_tel(ticks_cnt, ws_up, feed.reconnects(), orders_sent, fills_cnt);
-    }
-
-    const core::Nanos now_ns = clock.now_ns();
-    const core::Nanos silence_ms = (now_ns - last_tick_ns) / 1'000'000LL;
-    if (silence_ms >= cfg_.limits.ws_blind_mode_after_ms &&
-        sm.state() == app::AppState::Live) {
-      clean_reconciles = 0;
-      sm.transition(app::AppState::Blind);
-      push_event_("warn", "WS feed silent for " + std::to_string(silence_ms) + " ms -> BLIND");
-      sync_tel(ticks_cnt, ws_up, feed.reconnects(), orders_sent, fills_cnt);
-    }
-    if (!shadow_eq && (need_reconcile || (now_ns - last_rec_ns) >= 10'000'000'000LL)) {
-      need_reconcile = false;
-      last_rec_ns = now_ns;
-      if (exec.fetch_clearinghouse_state(account).has_value()) {
-        ++clean_reconciles;
-        const core::Nanos cur_silence_ms = (clock.now_ns() - last_tick_ns) / 1'000'000LL;
-        if (ws_up && cur_silence_ms < cfg_.limits.ws_blind_mode_after_ms &&
-            sm.state() == app::AppState::Blind && clean_reconciles >= 2) {
-          sm.transition(app::AppState::Live);
-          push_event_("ok", "Reconcile clean -> recovered BLIND -> LIVE");
-        }
-        const auto m = account.fast_metrics();
-        auto trip = kill.check_floating_values(m.equity, m.high_water_mark, rules);
-        if (!trip) trip = kill.check_daily_values(m.equity, rules, engine.daily_snapshot());
-        if (trip) {
-          sm.transition(app::AppState::Flattening);
-          order_manager.flatten_all(account);
-          sm.transition(app::AppState::Halted);
-          push_event_("error", "KillSwitch tripped (" + trip->detail + ") -> HALTED");
-          halted = true;
-        }
-        sync_tel(ticks_cnt, ws_up, feed.reconnects(), orders_sent, fills_cnt);
-      } else {
-        clean_reconciles = 0;
-      }
-    }
+  if (!summary.ok && !summary.error.empty()) {
+    std::lock_guard<std::mutex> sl(state_mu_);
+    tel_.app_state = "HALTED";
+    tel_.error_msg = summary.error;
+    ++telemetry_version_;
   }
-
-  feed.stop();
-  for (auto& [_, strat] : strategies) {
-    strat->on_shutdown();
-  }
-  sync_tel(ticks_cnt, false, feed.reconnects(), orders_sent, fills_cnt);
-  push_event_("info", "Hyperliquid session stopped (state=" +
-                          std::string(app::to_string(sm.state())) + ")");
   running_.store(false, std::memory_order_release);
 }
 #endif
