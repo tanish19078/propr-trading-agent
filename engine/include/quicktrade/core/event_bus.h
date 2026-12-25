@@ -1,6 +1,10 @@
 #pragma once
 
+#if __has_include(<moodycamel/concurrentqueue.h>)
+#include <moodycamel/concurrentqueue.h>
+#else
 #include <concurrentqueue.h>
+#endif
 
 #include <atomic>
 #include <chrono>

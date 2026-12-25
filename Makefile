@@ -3,6 +3,7 @@
 
 BUILD_DIR ?= build
 BUILD_TYPE ?= Release
+JOBS ?= $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
 DATA ?= data/sample_btc.csv
 STRATEGY ?= adaptive
 PARAMS ?= config/strategies/$(STRATEGY).yaml
@@ -12,14 +13,17 @@ ifneq ($(strip $(VCPKG_ROOT)),)
   CMAKE_TOOLCHAIN_ARG = -DCMAKE_TOOLCHAIN_FILE=$(VCPKG_ROOT)/scripts/buildsystems/vcpkg.cmake
 endif
 
+$(BUILD_DIR)/build.ninja:
+	cmake -B $(BUILD_DIR) -S . -G Ninja -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) -DQUICKTRADE_WERROR=ON $(CMAKE_TOOLCHAIN_ARG)
+
 configure:
 	cmake -B $(BUILD_DIR) -S . -G Ninja -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) -DQUICKTRADE_WERROR=ON $(CMAKE_TOOLCHAIN_ARG)
 
-build: configure
-	cmake --build $(BUILD_DIR) -j
+build: $(BUILD_DIR)/build.ninja
+	cmake --build $(BUILD_DIR) -j$(JOBS)
 
 test: build
-	ctest --test-dir $(BUILD_DIR) --output-on-failure
+	ctest --test-dir $(BUILD_DIR) -j$(JOBS) --output-on-failure --no-tests=error
 
 kill-switch-drill: build
 	$(BUILD_DIR)/tests/test_kill_switch_drill

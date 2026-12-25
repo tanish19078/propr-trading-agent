@@ -5,6 +5,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
@@ -31,26 +32,32 @@ find_package(SQLiteCpp CONFIG QUIET)
 if(NOT SQLiteCpp_FOUND)
   set(SQLITECPP_RUN_CPPLINT OFF CACHE BOOL "" FORCE)
   set(SQLITECPP_RUN_CPPCHECK OFF CACHE BOOL "" FORCE)
+  set(SQLITECPP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  set(SQLITECPP_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
   set(SQLITECPP_INTERNAL_SQLITE OFF CACHE BOOL "" FORCE)
   set(SQLITE_ENABLE_COLUMN_METADATA OFF CACHE BOOL "" FORCE)
   FetchContent_Declare(SQLiteCpp
     GIT_REPOSITORY https://github.com/SRombauts/SQLiteCpp.git
     GIT_TAG 3.3.2
-    GIT_SHALLOW ON)
+    GIT_SHALLOW ON
+    GIT_SUBMODULES "")
   FetchContent_MakeAvailable(SQLiteCpp)
 endif()
 
-FetchContent_Declare(concurrentqueue
-  GIT_REPOSITORY https://github.com/cameron314/concurrentqueue.git
-  GIT_TAG v1.0.4
-  GIT_SHALLOW ON)
-FetchContent_MakeAvailable(concurrentqueue)
+find_package(unofficial-concurrentqueue CONFIG QUIET)
 if(NOT TARGET unofficial::concurrentqueue::concurrentqueue)
-  add_library(_quicktrade_concurrentqueue INTERFACE)
-  target_include_directories(_quicktrade_concurrentqueue INTERFACE
-    ${concurrentqueue_SOURCE_DIR})
-  add_library(unofficial::concurrentqueue::concurrentqueue ALIAS
-    _quicktrade_concurrentqueue)
+  FetchContent_Declare(concurrentqueue
+    GIT_REPOSITORY https://github.com/cameron314/concurrentqueue.git
+    GIT_TAG v1.0.4
+    GIT_SHALLOW ON)
+  FetchContent_MakeAvailable(concurrentqueue)
+  if(NOT TARGET unofficial::concurrentqueue::concurrentqueue)
+    add_library(_quicktrade_concurrentqueue INTERFACE)
+    target_include_directories(_quicktrade_concurrentqueue INTERFACE
+      ${concurrentqueue_SOURCE_DIR})
+    add_library(unofficial::concurrentqueue::concurrentqueue ALIAS
+      _quicktrade_concurrentqueue)
+  endif()
 endif()
 
 # Apply strict warnings and optimization flags to all project targets (after FetchContent deps).
@@ -63,8 +70,11 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   if(QUICKTRADE_WERROR)
     add_compile_options(-Werror)
   endif()
-  if(CMAKE_BUILD_TYPE STREQUAL "Release" AND QUICKTRADE_NATIVE_ARCH)
-    add_compile_options(-O3 -march=native -fno-math-errno)
+  if(CMAKE_BUILD_TYPE STREQUAL "Release")
+    add_compile_options(-fno-math-errno)
+    if(QUICKTRADE_NATIVE_ARCH)
+      add_compile_options(-march=native)
+    endif()
   endif()
   if(CMAKE_BUILD_TYPE STREQUAL "Debug")
     add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
