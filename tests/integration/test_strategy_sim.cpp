@@ -96,3 +96,34 @@ TEST(StrategySim, MultiAssetPortfolioSimSurvivesAndTradesAcrossCoins) {
   EXPECT_FALSE(sum.kill_switch_tripped);
   EXPECT_GT(sum.intents_approved, 0u);
 }
+
+TEST(StrategySim, WalkForwardSplitsChronologicallyAndTracksFoldSurvival) {
+  quicktrade::config::RuntimeConfig cfg;
+  cfg.rules.initial_balance = quicktrade::core::usdc(5000);
+  cfg.rules.profit_target = quicktrade::core::usdc(500);
+  cfg.rules.max_overall_dd = quicktrade::core::usdc(300);
+  cfg.rules.max_daily_loss = quicktrade::core::usdc(200);
+  cfg.limits.drawdown_throttle_start_bps = 3000;
+  cfg.limits.drawdown_min_scale_bps = 2500;
+  cfg.limits.max_open_positions = 3;
+  cfg.strategies = {{.name = "adaptive", .params_path = "", .enabled = true}};
+
+  const auto coins = quicktrade::app::SimRunner::parse_asset_list("BTC,ETH,SOL");
+  auto ticks = quicktrade::app::SimRunner::make_multi_asset_ticks(1200, 11, coins);
+
+  quicktrade::app::SimRunner runner(
+      cfg, {.strategy_name = "adaptive",
+            .assets = coins,
+            .funding_interval_s = 3600,
+            .funding_rate_ppm = 13,
+            .close_at_end = true});
+  bool ok = false;
+  const auto wf = runner.run_walk_forward(ticks, 3, &ok);
+  ASSERT_TRUE(ok);
+  EXPECT_EQ(wf.folds.size(), 3u);
+  EXPECT_EQ(wf.folds_survived, 3);
+  EXPECT_DOUBLE_EQ(wf.survival_rate(), 1.0);
+  std::size_t total_ticks = 0;
+  for (const auto& f : wf.folds) total_ticks += f.ticks;
+  EXPECT_EQ(total_ticks, ticks.size());
+}

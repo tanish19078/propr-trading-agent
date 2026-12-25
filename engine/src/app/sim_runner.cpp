@@ -229,6 +229,8 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
       .max_risk_per_trade_bps = cfg_.limits.max_risk_per_trade_bps,
       .max_daily_headroom_use_bps = cfg_.limits.max_daily_headroom_use_bps,
       .max_overall_headroom_use_bps = cfg_.limits.max_overall_headroom_use_bps,
+      .drawdown_throttle_start_bps = cfg_.limits.drawdown_throttle_start_bps,
+      .drawdown_min_scale_bps = cfg_.limits.drawdown_min_scale_bps,
   });
   risk::KillSwitch kill(
       risk::KillSwitch::Tunables{
@@ -248,6 +250,8 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
       .thread_safe = false,
       .breakeven_trigger_r_bps = cfg_.limits.breakeven_trigger_r_bps,
       .trail_distance_r_bps = cfg_.limits.trail_distance_r_bps,
+      .funding_interval_s = rc_.funding_interval_s.value_or(cfg_.limits.funding_interval_s),
+      .funding_rate_ppm = rc_.funding_rate_ppm.value_or(cfg_.limits.funding_rate_ppm),
   };
   sim::ExchangeSimulator simulator(sim_cfg, account, bus, clock);
 
@@ -257,7 +261,11 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
                           secret,
                           {.max_slippage_bps = cfg_.limits.slippage_buffer_bps,
                            .command_ttl_ms = 5000,
-                           .round_trip_cost_bps = cfg_.limits.round_trip_cost_bps});
+                           .round_trip_cost_bps = cfg_.limits.round_trip_cost_bps,
+                           .max_open_positions = cfg_.limits.max_open_positions,
+                           .max_portfolio_open_risk_bps = cfg_.limits.max_portfolio_open_risk_bps,
+                           .loss_streak_trigger = cfg_.limits.loss_streak_trigger,
+                           .loss_streak_cooldown_s = cfg_.limits.loss_streak_cooldown_s});
   engine.set_daily_snapshot(account.equity());
 
   exec::OrderManager order_manager(simulator, journal, sm, clock, secret);
@@ -320,6 +328,10 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
   bool acct_dirty = false;
   core::Money last_checked_equity = sum.initial_equity_micro;
   core::Money daily_snap = engine.daily_snapshot();
+  int trade_stat_n = 0;
+  double trade_mean = 0.0;
+  double trade_m2 = 0.0;
+  double trade_downside_sq = 0.0;
 
   for (const auto& t : ticks) {
     clock.set(t.at_ns);
@@ -337,6 +349,16 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
               } else if constexpr (std::is_same_v<T, schemas::v1::PositionUpdateV1>) {
                 if (const auto it = strategies.find(e.asset_base); it != strategies.end()) {
                   it->second->on_position(e);
+                }
+                if (e.quantity_nano == 0 && e.realized_pnl_micro != 0) {
+                  engine.record_trade_outcome(e.realized_pnl_micro > 0, e.at_ns);
+                  const double x =
+                      static_cast<double>(e.realized_pnl_micro) / core::kMicroPerUnit;
+                  ++trade_stat_n;
+                  const double delta = x - trade_mean;
+                  trade_mean += delta / static_cast<double>(trade_stat_n);
+                  trade_m2 += delta * (x - trade_mean);
+                  if (x < 0.0) trade_downside_sq += x * x;
                 }
               }
             },
@@ -438,10 +460,66 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
   sum.high_water_mark_micro = end_snap.high_water_mark;
   sum.max_drawdown_micro = simulator.max_drawdown();
   sum.total_fees_micro = simulator.total_fees();
+  sum.total_funding_micro = simulator.total_funding_micro();
   sum.gross_profit_micro = simulator.gross_profit();
   sum.gross_loss_micro = simulator.gross_loss();
+  if (trade_stat_n > 0) {
+    sum.trade_pnl_mean_usd = trade_mean;
+    if (trade_stat_n >= 2) {
+      sum.trade_pnl_stdev_usd = std::sqrt(trade_m2 / static_cast<double>(trade_stat_n - 1));
+      sum.trade_downside_stdev_usd =
+          std::sqrt(trade_downside_sq / static_cast<double>(trade_stat_n));
+    }
+  }
   if (ok_out) *ok_out = true;
   return sum;
+}
+
+SimRunner::WalkForwardSummary SimRunner::run_walk_forward(
+    std::span<const schemas::v1::TickV1> ticks, int folds, bool* ok_out) {
+  WalkForwardSummary wf;
+  if (ok_out) *ok_out = false;
+  const int k = std::max(1, folds);
+  wf.folds_requested = k;
+  if (ticks.empty()) return wf;
+
+  const std::size_t fold_sz = ticks.size() / static_cast<std::size_t>(k);
+  if (fold_sz == 0) return wf;
+
+  double pf_sum = 0.0;
+  int pf_count = 0;
+  wf.folds.reserve(static_cast<std::size_t>(k));
+
+  for (int i = 0; i < k; ++i) {
+    const std::size_t start = static_cast<std::size_t>(i) * fold_sz;
+    const std::size_t count =
+        (i == k - 1) ? (ticks.size() - start) : fold_sz;
+    bool fold_ok = false;
+    Config fold_cfg = rc_;
+    fold_cfg.close_at_end = true;
+    SimRunner fold_runner(cfg_, fold_cfg);
+    Summary fs = fold_runner.run_ticks(ticks.subspan(start, count), &fold_ok);
+    if (!fold_ok) return wf;
+
+    if (wf.strategy.empty()) wf.strategy = fs.strategy;
+    if (!fs.kill_switch_tripped) ++wf.folds_survived;
+    if (fs.net_pnl_micro() > 0) ++wf.profitable_folds;
+    wf.total_net_pnl_micro += fs.net_pnl_micro();
+    if (fs.max_drawdown_micro > wf.worst_fold_dd_micro) {
+      wf.worst_fold_dd_micro = fs.max_drawdown_micro;
+    }
+    wf.total_funding_micro += fs.total_funding_micro;
+    wf.total_closes += fs.closes;
+    if (fs.closes > 0) {
+      pf_sum += std::min(fs.profit_factor(), 10.0);
+      ++pf_count;
+    }
+    wf.folds.push_back(std::move(fs));
+  }
+
+  if (pf_count > 0) wf.avg_profit_factor = pf_sum / static_cast<double>(pf_count);
+  if (ok_out) *ok_out = true;
+  return wf;
 }
 
 int SimRunner::run() {

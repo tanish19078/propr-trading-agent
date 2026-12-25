@@ -1,9 +1,12 @@
 #pragma once
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "quicktrade/config/config.h"
@@ -27,6 +30,8 @@ class SimRunner {
     std::vector<std::string> assets;  // empty = {"BTC"}
     int taker_fee_bps{8};
     int slippage_bps{5};
+    std::optional<int> funding_interval_s;  // defaults to cfg_.limits.funding_interval_s
+    std::optional<int> funding_rate_ppm;    // defaults to cfg_.limits.funding_rate_ppm
     bool close_at_end{false};
   };
 
@@ -57,11 +62,37 @@ class SimRunner {
     core::Money high_water_mark_micro{0};
     core::Money max_drawdown_micro{0};
     core::Money total_fees_micro{0};
+    core::Money total_funding_micro{0};
     core::Money gross_profit_micro{0};
     core::Money gross_loss_micro{0};
+    double trade_pnl_mean_usd{0.0};
+    double trade_pnl_stdev_usd{0.0};
+    double trade_downside_stdev_usd{0.0};
 
     core::Money net_pnl_micro() const noexcept {
       return final_equity_micro - initial_equity_micro;
+    }
+    double net_return_pct() const noexcept {
+      return initial_equity_micro > 0
+                 ? (static_cast<double>(net_pnl_micro()) * 100.0) /
+                       static_cast<double>(initial_equity_micro)
+                 : 0.0;
+    }
+    double max_drawdown_pct() const noexcept {
+      return initial_equity_micro > 0
+                 ? (static_cast<double>(max_drawdown_micro) * 100.0) /
+                       static_cast<double>(initial_equity_micro)
+                 : 0.0;
+    }
+    double sharpe_per_trade() const noexcept {
+      return (closes >= 2 && trade_pnl_stdev_usd > 1e-9)
+                 ? (trade_pnl_mean_usd / trade_pnl_stdev_usd)
+                 : 0.0;
+    }
+    double sortino_per_trade() const noexcept {
+      return (closes >= 2 && trade_downside_stdev_usd > 1e-9)
+                 ? (trade_pnl_mean_usd / trade_downside_stdev_usd)
+                 : 0.0;
     }
     double win_rate() const noexcept {
       return closes > 0 ? static_cast<double>(wins) / static_cast<double>(closes) : 0.0;
@@ -101,6 +132,29 @@ class SimRunner {
     }
   };
 
+  struct WalkForwardSummary {
+    std::string strategy;
+    int folds_requested{0};
+    int folds_survived{0};
+    int profitable_folds{0};
+    core::Money total_net_pnl_micro{0};
+    core::Money worst_fold_dd_micro{0};
+    core::Money total_funding_micro{0};
+    int total_closes{0};
+    double avg_profit_factor{0.0};
+    std::vector<Summary> folds;
+
+    double survival_rate() const noexcept {
+      return !folds.empty() ? static_cast<double>(folds_survived) / static_cast<double>(folds.size())
+                            : 0.0;
+    }
+    double consistency_rate() const noexcept {
+      return !folds.empty()
+                 ? static_cast<double>(profitable_folds) / static_cast<double>(folds.size())
+                 : 0.0;
+    }
+  };
+
   SimRunner(config::RuntimeConfig cfg, Config rc);
 
   // Run synthetic seeded session and print summary. Returns 0 on survival, 1 on trip/error.
@@ -108,6 +162,12 @@ class SimRunner {
 
   // Execute over an explicit tick sequence and return structured metrics.
   Summary run_ticks(std::span<const schemas::v1::TickV1> ticks, bool* ok_out = nullptr);
+
+  // Split a chronological tick sequence into K non-overlapping out-of-sample folds
+  // and run the full strategy + risk + simulator pipeline independently on each fold.
+  WalkForwardSummary run_walk_forward(std::span<const schemas::v1::TickV1> ticks,
+                                      int folds,
+                                      bool* ok_out = nullptr);
 
   // Generate a deterministic synthetic tick series.
   static std::vector<schemas::v1::TickV1> make_synthetic_ticks(
