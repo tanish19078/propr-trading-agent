@@ -130,9 +130,19 @@ class Journal {
   std::unique_ptr<SQLite::Statement> stmt_intent_;
   std::unique_ptr<SQLite::Statement> stmt_update_intent_;
   std::unique_ptr<SQLite::Statement> stmt_snapshot_;
+  std::unique_ptr<SQLite::Statement> stmt_unresolved_intents_;
+  std::unique_ptr<SQLite::Statement> stmt_last_snapshot_;
+  std::unique_ptr<SQLite::Statement> stmt_max_hwm_;
+  std::unique_ptr<SQLite::Statement> stmt_count_kind_;
+  std::unique_ptr<SQLite::Statement> stmt_trade_outcomes_;
+  std::unique_ptr<SQLite::Statement> stmt_put_strategy_state_;
+  std::unique_ptr<SQLite::Statement> stmt_get_strategy_state_;
+  std::unique_ptr<SQLite::Statement> stmt_has_strategy_state_;
   std::unique_ptr<SQLite::Statement> stmt_begin_;
   std::unique_ptr<SQLite::Statement> stmt_commit_;
   std::unique_ptr<SQLite::Statement> stmt_rollback_;
+  std::string scratch_kind_;
+  std::string scratch_payload_;
   bool in_batch_{false};
 };
 

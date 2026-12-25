@@ -204,3 +204,45 @@ TEST(JournalTest, CrashRecoveryReconstructsHwmDailyBaselineLossStreakTrailingSto
     EXPECT_TRUE(j.unresolved_intents().empty());
   }
 }
+
+TEST(JournalTest, IndexedRecoveryHandlesSpecialCharsMalformedPayloadsAndEmptyBlobs) {
+  ScopedTempDb db;
+  constexpr quicktrade::core::Nanos kBase = 20'000LL * 86'400LL * 1'000'000'000LL;
+  {
+    Journal j(db.path);
+    j.begin_batch();
+    for (int i = 0; i < 500; ++i) {
+      j.write_event(kBase + i, (i % 2 == 0) ? "order_command" : "execution_report",
+                    R"({"seq":1})");
+    }
+    j.write_event(kBase + 600, "kill_switch_trip", R"({"reason":"dd"})");
+    j.write_event(kBase + 601, "reconcile_divergence", R"({"diff":1})");
+    j.write_event(kBase + 602, "reconcile_divergence", R"({"diff":2})");
+    // Malformed trade_outcome payload must be ignored without corrupting valid outcomes.
+    j.write_event(kBase + 603, "trade_outcome", "{broken-json");
+    // Special characters in exit_reason must round-trip cleanly via JSON escaping.
+    j.record_trade_outcome({"BTC", "long", 30'000'000LL, 500'000LL, "tp\"\\hit\n1", kBase + 700});
+    j.record_trade_outcome({"ETH", "short", 0, 100'000LL, "flat", kBase + 701});
+    j.record_trade_outcome({"SOL", "long", -12'000'000LL, 400'000LL, "sl_hit", kBase + 702});
+    // Empty strategy state blob must not violate NOT NULL and must report has_trailing_stop_state=false.
+    j.put_strategy_state("trailing_stops", {}, kBase + 800);
+    j.commit_batch();
+  }
+  {
+    Journal j(db.path);
+    const auto rec = j.reconstruct_state(kBase + 900);
+    EXPECT_EQ(rec.kill_switch_trips, 1);
+    EXPECT_EQ(rec.reconcile_divergences, 2);
+    EXPECT_EQ(rec.total_trades, 3);
+    EXPECT_EQ(rec.wins, 1);
+    EXPECT_EQ(rec.losses, 1);
+    EXPECT_EQ(rec.consecutive_losses, 1);
+    EXPECT_EQ(rec.last_loss_ns, kBase + 702);
+    EXPECT_EQ(rec.total_realized_pnl_micro, 18'000'000LL);
+    EXPECT_EQ(rec.total_fees_micro, 1'000'000LL);
+    EXPECT_FALSE(rec.has_trailing_stop_state);
+    auto empty_blob = j.get_strategy_state("trailing_stops");
+    ASSERT_TRUE(empty_blob.has_value());
+    EXPECT_TRUE(empty_blob->empty());
+  }
+}

@@ -3,7 +3,6 @@
 #include <SQLiteCpp/SQLiteCpp.h>
 #include <nlohmann/json.hpp>
 
-#include <algorithm>
 #include <filesystem>
 #include <stdexcept>
 
@@ -12,17 +11,30 @@
 namespace quicktrade::persist {
 
 namespace {
+
 void exec_reset(SQLite::Statement& q) {
   try {
     q.exec();
     q.reset();
     q.clearBindings();
   } catch (...) {
-    q.reset();
+    q.tryReset();
     q.clearBindings();
     throw;
   }
 }
+
+struct StatementResetGuard {
+  SQLite::Statement& stmt;
+  explicit StatementResetGuard(SQLite::Statement& s) noexcept : stmt(s) {}
+  ~StatementResetGuard() noexcept {
+    stmt.tryReset();
+    stmt.clearBindings();
+  }
+  StatementResetGuard(const StatementResetGuard&) = delete;
+  StatementResetGuard& operator=(const StatementResetGuard&) = delete;
+};
+
 }  // namespace
 
 Journal::Journal(const std::string& path) {
@@ -63,6 +75,33 @@ Journal::Journal(const std::string& path) {
       " (at_ns, balance_micro, unrealized_pnl_micro, isolated_margin_micro,"
       "  equity_micro, high_water_mark_micro, reason)"
       " VALUES (?,?,?,?,?,?,?)");
+  stmt_unresolved_intents_ = std::make_unique<SQLite::Statement>(
+      *db_,
+      "SELECT intent_uuid, order_group_id, intent_ids_json, status,"
+      " created_at_ns, resolved_at_ns FROM intents"
+      " WHERE resolved_at_ns IS NULL ORDER BY created_at_ns");
+  stmt_last_snapshot_ = std::make_unique<SQLite::Statement>(
+      *db_,
+      "SELECT at_ns, balance_micro, unrealized_pnl_micro,"
+      " isolated_margin_micro, equity_micro, high_water_mark_micro, reason"
+      " FROM account_snapshots WHERE reason = ?"
+      " ORDER BY at_ns DESC LIMIT 1");
+  stmt_max_hwm_ = std::make_unique<SQLite::Statement>(
+      *db_, "SELECT COALESCE(MAX(high_water_mark_micro), 0) FROM account_snapshots");
+  stmt_count_kind_ = std::make_unique<SQLite::Statement>(
+      *db_, "SELECT COUNT(*) FROM journal_events WHERE kind = ?");
+  stmt_trade_outcomes_ = std::make_unique<SQLite::Statement>(
+      *db_,
+      "SELECT at_ns, payload FROM journal_events"
+      " WHERE kind = 'trade_outcome' ORDER BY id ASC");
+  stmt_put_strategy_state_ = std::make_unique<SQLite::Statement>(
+      *db_,
+      "INSERT OR REPLACE INTO strategy_state(strategy_name, blob, updated_at_ns)"
+      " VALUES (?,?,?)");
+  stmt_get_strategy_state_ = std::make_unique<SQLite::Statement>(
+      *db_, "SELECT blob FROM strategy_state WHERE strategy_name = ?");
+  stmt_has_strategy_state_ = std::make_unique<SQLite::Statement>(
+      *db_, "SELECT length(blob) FROM strategy_state WHERE strategy_name = ?");
   stmt_begin_ = std::make_unique<SQLite::Statement>(*db_, "BEGIN IMMEDIATE");
   stmt_commit_ = std::make_unique<SQLite::Statement>(*db_, "COMMIT");
   stmt_rollback_ = std::make_unique<SQLite::Statement>(*db_, "ROLLBACK");
@@ -92,11 +131,12 @@ void Journal::commit_batch() {
 void Journal::write_event(core::Nanos at_ns,
                           std::string_view kind,
                           std::string_view json_payload) {
-  const std::string k(kind);
-  const std::string p(json_payload);
+  // Reuse member scratch strings so bindNoCopy binds TEXT (not BLOB) with zero per-call allocs.
+  scratch_kind_.assign(kind.data(), kind.size());
+  scratch_payload_.assign(json_payload.data(), json_payload.size());
   stmt_event_->bind(1, static_cast<std::int64_t>(at_ns));
-  stmt_event_->bindNoCopy(2, k);
-  stmt_event_->bindNoCopy(3, p);
+  stmt_event_->bindNoCopy(2, scratch_kind_);
+  stmt_event_->bindNoCopy(3, scratch_payload_);
   exec_reset(*stmt_event_);
 }
 
@@ -184,17 +224,14 @@ void Journal::write_execution_outcome(core::Nanos at_ns,
 
 std::vector<Journal::IntentRecord> Journal::unresolved_intents() {
   std::vector<IntentRecord> out;
-  SQLite::Statement q(*db_,
-                      "SELECT intent_uuid, order_group_id, intent_ids_json, status, "
-                      "created_at_ns, resolved_at_ns FROM intents "
-                      "WHERE resolved_at_ns IS NULL ORDER BY created_at_ns");
-  while (q.executeStep()) {
+  StatementResetGuard guard{*stmt_unresolved_intents_};
+  while (stmt_unresolved_intents_->executeStep()) {
     IntentRecord r;
-    r.intent_uuid = q.getColumn(0).getString();
-    r.order_group_id = q.getColumn(1).getString();
-    r.intent_ids_json = q.getColumn(2).getString();
-    r.status = q.getColumn(3).getString();
-    r.created_at_ns = q.getColumn(4).getInt64();
+    r.intent_uuid = stmt_unresolved_intents_->getColumn(0).getString();
+    r.order_group_id = stmt_unresolved_intents_->getColumn(1).getString();
+    r.intent_ids_json = stmt_unresolved_intents_->getColumn(2).getString();
+    r.status = stmt_unresolved_intents_->getColumn(3).getString();
+    r.created_at_ns = stmt_unresolved_intents_->getColumn(4).getInt64();
     out.push_back(std::move(r));
   }
   return out;
@@ -212,21 +249,17 @@ void Journal::write_snapshot(const AccountSnapshot& s) {
 }
 
 std::optional<Journal::AccountSnapshot> Journal::last_snapshot(const std::string& reason) {
-  SQLite::Statement q(*db_,
-                      "SELECT at_ns, balance_micro, unrealized_pnl_micro,"
-                      " isolated_margin_micro, equity_micro, high_water_mark_micro, reason"
-                      " FROM account_snapshots WHERE reason = ?"
-                      " ORDER BY at_ns DESC LIMIT 1");
-  q.bind(1, reason);
-  if (!q.executeStep()) return std::nullopt;
+  StatementResetGuard guard{*stmt_last_snapshot_};
+  stmt_last_snapshot_->bindNoCopy(1, reason);
+  if (!stmt_last_snapshot_->executeStep()) return std::nullopt;
   AccountSnapshot s;
-  s.at_ns = q.getColumn(0).getInt64();
-  s.balance = q.getColumn(1).getInt64();
-  s.unrealized_pnl = q.getColumn(2).getInt64();
-  s.isolated_margin = q.getColumn(3).getInt64();
-  s.equity = q.getColumn(4).getInt64();
-  s.high_water_mark = q.getColumn(5).getInt64();
-  s.reason = q.getColumn(6).getString();
+  s.at_ns = stmt_last_snapshot_->getColumn(0).getInt64();
+  s.balance = stmt_last_snapshot_->getColumn(1).getInt64();
+  s.unrealized_pnl = stmt_last_snapshot_->getColumn(2).getInt64();
+  s.isolated_margin = stmt_last_snapshot_->getColumn(3).getInt64();
+  s.equity = stmt_last_snapshot_->getColumn(4).getInt64();
+  s.high_water_mark = stmt_last_snapshot_->getColumn(5).getInt64();
+  s.reason = stmt_last_snapshot_->getColumn(6).getString();
   return s;
 }
 
@@ -249,23 +282,32 @@ Journal::RecoveryReport Journal::reconstruct_state(core::Nanos /*now_ns*/) {
   rep.last_checkpoint = last_snapshot("checkpoint");
 
   {
-    SQLite::Statement q(*db_, "SELECT COALESCE(MAX(high_water_mark_micro), 0) FROM account_snapshots");
-    if (q.executeStep()) {
-      rep.max_hwm_micro = q.getColumn(0).getInt64();
+    StatementResetGuard guard{*stmt_max_hwm_};
+    if (stmt_max_hwm_->executeStep()) {
+      rep.max_hwm_micro = stmt_max_hwm_->getColumn(0).getInt64();
     }
   }
 
-  replay_since(0, [&](const ReplayEvent& ev) {
-    if (ev.kind == "kill_switch_trip") {
-      ++rep.kill_switch_trips;
-    } else if (ev.kind == "reconcile_divergence") {
-      ++rep.reconcile_divergences;
-    } else if (ev.kind == "trade_outcome") {
+  auto count_kind = [&](const char* kind) -> int {
+    StatementResetGuard guard{*stmt_count_kind_};
+    stmt_count_kind_->bindNoCopy(1, kind);
+    return stmt_count_kind_->executeStep() ? stmt_count_kind_->getColumn(0).getInt() : 0;
+  };
+  rep.kill_switch_trips = count_kind("kill_switch_trip");
+  rep.reconcile_divergences = count_kind("reconcile_divergence");
+
+  {
+    StatementResetGuard guard{*stmt_trade_outcomes_};
+    while (stmt_trade_outcomes_->executeStep()) {
+      const core::Nanos ev_at_ns = stmt_trade_outcomes_->getColumn(0).getInt64();
+      const auto col = stmt_trade_outcomes_->getColumn(1);
+      const char* txt = col.getText();
+      const std::size_t len = static_cast<std::size_t>(col.getBytes());
       try {
-        const auto j = nlohmann::json::parse(ev.payload);
+        const auto j = nlohmann::json::parse(txt, txt + len);
         const core::Money rpnl = j.value("realized_pnl_micro", core::Money{0});
         const core::Money fee = j.value("fee_micro", core::Money{0});
-        const core::Nanos ts = j.value("at_ns", ev.at_ns);
+        const core::Nanos ts = j.value("at_ns", ev_at_ns);
         ++rep.total_trades;
         rep.total_realized_pnl_micro += rpnl;
         rep.total_fees_micro += fee;
@@ -280,10 +322,14 @@ Journal::RecoveryReport Journal::reconstruct_state(core::Nanos /*now_ns*/) {
       } catch (const std::exception&) {
       }
     }
-  });
+  }
 
-  if (auto ts_blob = get_strategy_state("trailing_stops"); ts_blob.has_value() && !ts_blob->empty()) {
-    rep.has_trailing_stop_state = true;
+  {
+    StatementResetGuard guard{*stmt_has_strategy_state_};
+    stmt_has_strategy_state_->bindNoCopy(1, "trailing_stops");
+    if (stmt_has_strategy_state_->executeStep()) {
+      rep.has_trailing_stop_state = stmt_has_strategy_state_->getColumn(0).getInt64() > 0;
+    }
   }
   return rep;
 }
@@ -321,24 +367,24 @@ void Journal::replay_since(core::Nanos since_ns,
 void Journal::put_strategy_state(const std::string& name,
                                  const std::vector<std::uint8_t>& blob,
                                  core::Nanos at_ns) {
-  SQLite::Statement q(*db_,
-                      "INSERT OR REPLACE INTO strategy_state(strategy_name, blob, updated_at_ns)"
-                      " VALUES (?,?,?)");
-  q.bind(1, name);
-  q.bindNoCopy(2, blob.data(), static_cast<int>(blob.size()));
-  q.bind(3, static_cast<std::int64_t>(at_ns));
-  q.exec();
+  static constexpr std::uint8_t kEmptyBlobSentinel = 0;
+  const void* ptr = blob.empty() ? static_cast<const void*>(&kEmptyBlobSentinel)
+                                 : static_cast<const void*>(blob.data());
+  stmt_put_strategy_state_->bindNoCopy(1, name);
+  stmt_put_strategy_state_->bindNoCopy(2, ptr, static_cast<int>(blob.size()));
+  stmt_put_strategy_state_->bind(3, static_cast<std::int64_t>(at_ns));
+  exec_reset(*stmt_put_strategy_state_);
 }
 
 std::optional<std::vector<std::uint8_t>> Journal::get_strategy_state(
     const std::string& name) {
-  SQLite::Statement q(*db_,
-                      "SELECT blob FROM strategy_state WHERE strategy_name = ?");
-  q.bind(1, name);
-  if (!q.executeStep()) return std::nullopt;
-  const auto col = q.getColumn(0);
+  StatementResetGuard guard{*stmt_get_strategy_state_};
+  stmt_get_strategy_state_->bindNoCopy(1, name);
+  if (!stmt_get_strategy_state_->executeStep()) return std::nullopt;
+  const auto col = stmt_get_strategy_state_->getColumn(0);
   const auto* data = static_cast<const std::uint8_t*>(col.getBlob());
   const auto size = static_cast<std::size_t>(col.getBytes());
+  if (!data || size == 0) return std::vector<std::uint8_t>{};
   return std::vector<std::uint8_t>(data, data + size);
 }
 

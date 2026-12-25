@@ -29,6 +29,8 @@ CREATE TABLE IF NOT EXISTS intents (
   created_at_ns INTEGER NOT NULL,
   resolved_at_ns INTEGER
 );
+CREATE INDEX IF NOT EXISTS intents_unresolved_created
+  ON intents(created_at_ns) WHERE resolved_at_ns IS NULL;
 
 CREATE TABLE IF NOT EXISTS account_snapshots (
   at_ns INTEGER PRIMARY KEY,
@@ -39,6 +41,8 @@ CREATE TABLE IF NOT EXISTS account_snapshots (
   high_water_mark_micro INTEGER NOT NULL,
   reason TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS account_snapshots_reason ON account_snapshots(reason);
+CREATE INDEX IF NOT EXISTS account_snapshots_hwm ON account_snapshots(high_water_mark_micro);
 
 CREATE TABLE IF NOT EXISTS strategy_state (
   strategy_name TEXT PRIMARY KEY,
