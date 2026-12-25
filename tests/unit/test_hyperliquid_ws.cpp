@@ -316,4 +316,75 @@ TEST(HyperliquidWsFeedTest, StreamsLifecycleReconnectAndShutdownOverEventBus) {
   EXPECT_NE(mock_ws.sent_messages[2].find("\"orderUpdates\""), std::string::npos);
 }
 
+TEST(HyperliquidWsFeedTest, AllMidsFastPathHandlesAdversarialJsonEdgeCases) {
+  core::EventBus bus;
+  constexpr core::Nanos kNow = 1'700'000'000LL * 1'000'000'000LL;
+  const std::vector<std::string> filter = {"SOL", "BTC"};
+
+  // 1. Substring coins ("WBTC", "kBTC", "BTC-PERP") must NOT match "BTC";
+  //    output must follow filter order ("SOL" then "BTC"), not wire order.
+  {
+    const auto st = parse_hl_ws_message(
+        R"({ "data" : { "mids" : { "WBTC":"1.0", "BTC":"95000.5", "kBTC":"2.0", "BTC-PERP":"3.0", "SOL":"180.25" } } , "channel" : "allMids" })",
+        filter, kNow, bus);
+    EXPECT_EQ(st.ticks_emitted, 2u);
+    std::vector<schemas::v1::TickV1> ticks;
+    bus.drain([&](core::Event& ev) {
+      if (auto* t = std::get_if<schemas::v1::TickV1>(&ev)) ticks.push_back(*t);
+    });
+    ASSERT_EQ(ticks.size(), 2u);
+    EXPECT_EQ(ticks[0].base, "SOL");
+    EXPECT_EQ(ticks[0].mark_micro, 180'250'000LL);
+    EXPECT_EQ(ticks[1].base, "BTC");
+    EXPECT_EQ(ticks[1].mark_micro, 95'000'500'000LL);
+  }
+
+  // 2. Duplicate coin keys must follow last-wins parity with nlohmann::json (1 tick emitted).
+  {
+    const auto st = parse_hl_ws_message(
+        R"({"channel":"allMids","data":{"mids":{"BTC":"91000.0","BTC":"92500.5"}}})",
+        std::vector<std::string>{"BTC"}, kNow, bus);
+    EXPECT_EQ(st.ticks_emitted, 1u);
+    std::vector<schemas::v1::TickV1> ticks;
+    bus.drain([&](core::Event& ev) {
+      if (auto* t = std::get_if<schemas::v1::TickV1>(&ev)) ticks.push_back(*t);
+    });
+    ASSERT_EQ(ticks.size(), 1u);
+    EXPECT_EQ(ticks[0].mark_micro, 92'500'500'000LL);
+  }
+
+  // 3. Truncated / malformed trailing JSON MUST emit 0 ticks (no partial publish).
+  {
+    const auto st = parse_hl_ws_message(
+        R"({"channel":"allMids","data":{"mids":{"BTC":"95000.0","SOL":"180.0",BROKEN)",
+        filter, kNow, bus);
+    EXPECT_EQ(st.ticks_emitted, 0u);
+    EXPECT_EQ(bus.drain([](core::Event&) {}), 0u);
+  }
+
+  // 4. Escaped key (\u0042TC -> "BTC") and non-string values fall back cleanly to DOM parser.
+  {
+    const auto st = parse_hl_ws_message(
+        R"({"channel":"allMids","data":{"mids":{"\u0042TC":"96000.25","SOL":null,"ETH":3400}}})",
+        filter, kNow, bus);
+    EXPECT_EQ(st.ticks_emitted, 1u);
+    std::vector<schemas::v1::TickV1> ticks;
+    bus.drain([&](core::Event& ev) {
+      if (auto* t = std::get_if<schemas::v1::TickV1>(&ev)) ticks.push_back(*t);
+    });
+    ASSERT_EQ(ticks.size(), 1u);
+    EXPECT_EQ(ticks[0].base, "BTC");
+    EXPECT_EQ(ticks[0].mark_micro, 96'000'250'000LL);
+  }
+
+  // 5. Empty filter falls back and emits all valid coins.
+  {
+    const auto st = parse_hl_ws_message(
+        R"({"channel":"allMids","data":{"mids":{"BTC":"95000.0","ETH":"3200.0"}}})",
+        std::vector<std::string>{}, kNow, bus);
+    EXPECT_EQ(st.ticks_emitted, 2u);
+    EXPECT_EQ(bus.drain([](core::Event&) {}), 2u);
+  }
+}
+
 }  // namespace

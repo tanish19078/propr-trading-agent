@@ -3,6 +3,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <chrono>
 
@@ -13,14 +14,14 @@ namespace quicktrade::venue {
 
 namespace {
 
-std::string truncate_dec(std::string_view s, int max_scale) {
+std::string_view truncate_dec(std::string_view s, int max_scale) noexcept {
   while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
   while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.remove_suffix(1);
   const std::size_t dot = s.find('.');
-  if (dot == std::string_view::npos) return std::string(s);
+  if (dot == std::string_view::npos) return s;
   const std::size_t max_len = dot + 1 + static_cast<std::size_t>(max_scale);
-  if (s.size() <= max_len) return std::string(s);
-  return std::string(s.substr(0, max_len));
+  if (s.size() <= max_len) return s;
+  return s.substr(0, max_len);
 }
 
 core::Result<core::Price> parse_ws_price(std::string_view s) {
@@ -46,6 +47,168 @@ std::string jstr(const nlohmann::json& obj, const char* key) {
   if (it == obj.end() || it->is_null()) return {};
   if (it->is_string()) return it->get<std::string>();
   return it->dump();
+}
+
+// Strict RFC 8259 zero-DOM fast path for Hyperliquid `allMids` frames when `asset_filters`
+// is small and non-empty. Scans and validates the entire JSON frame before emitting any TickV1;
+// returns false (emitting 0 events) on any escape sequence, non-string value, unexpected key,
+// non-allMids channel, or syntax error so caller falls back cleanly to nlohmann::json::parse.
+bool try_parse_allmids_fast(std::string_view text,
+                            const std::vector<std::string>& asset_filters,
+                            core::Nanos now_ns,
+                            core::EventBus& bus,
+                            WsParseStats& stats) {
+  constexpr std::size_t kMaxFastFilters = 64;
+  if (asset_filters.empty() || asset_filters.size() > kMaxFastFilters) return false;
+
+  const char* p = text.data();
+  const char* const end = p + text.size();
+
+  auto skip_ws = [&]() noexcept {
+    while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) ++p;
+  };
+  auto expect_char = [&](char c) noexcept -> bool {
+    skip_ws();
+    if (p >= end || *p != c) return false;
+    ++p;
+    return true;
+  };
+  auto parse_plain_string = [&](std::string_view& out) noexcept -> bool {
+    skip_ws();
+    if (p >= end || *p != '"') return false;
+    ++p;
+    const char* const start = p;
+    while (p < end) {
+      const unsigned char ch = static_cast<unsigned char>(*p);
+      if (ch == '"') {
+        out = std::string_view(start, static_cast<std::size_t>(p - start));
+        ++p;
+        return true;
+      }
+      if (ch == '\\' || ch < 0x20) return false;  // defer escapes/invalid control chars to DOM
+      ++p;
+    }
+    return false;
+  };
+
+  if (!expect_char('{')) return false;
+
+  bool seen_channel = false;
+  bool seen_data = false;
+  bool is_allmids = false;
+  bool seen_mids = false;
+  std::array<std::string_view, kMaxFastFilters> matched_px{};
+  std::array<bool, kMaxFastFilters> matched{};
+  const std::size_t n_filters = asset_filters.size();
+
+  skip_ws();
+  if (p < end && *p == '}') return false;
+
+  while (true) {
+    std::string_view key;
+    if (!parse_plain_string(key)) return false;
+    if (!expect_char(':')) return false;
+
+    if (key == "channel") {
+      if (seen_channel) return false;
+      seen_channel = true;
+      std::string_view ch_val;
+      if (!parse_plain_string(ch_val)) return false;
+      if (ch_val != "allMids") return false;
+      is_allmids = true;
+    } else if (key == "data") {
+      if (seen_data) return false;
+      seen_data = true;
+      if (!expect_char('{')) return false;
+      skip_ws();
+      if (p < end && *p == '}') {
+        ++p;
+      } else {
+        while (true) {
+          std::string_view dkey;
+          if (!parse_plain_string(dkey)) return false;
+          if (!expect_char(':')) return false;
+          if (dkey != "mids" || seen_mids) return false;
+          seen_mids = true;
+
+          if (!expect_char('{')) return false;
+          skip_ws();
+          if (p < end && *p == '}') {
+            ++p;
+          } else {
+            while (true) {
+              std::string_view coin;
+              std::string_view px_str;
+              if (!parse_plain_string(coin)) return false;
+              if (!expect_char(':')) return false;
+              if (!parse_plain_string(px_str)) return false;
+
+              for (std::size_t i = 0; i < n_filters; ++i) {
+                if (coin == asset_filters[i]) {
+                  matched[i] = true;
+                  matched_px[i] = px_str;  // last-wins parity with nlohmann::json
+                }
+              }
+
+              skip_ws();
+              if (p < end && *p == ',') {
+                ++p;
+                continue;
+              }
+              if (p < end && *p == '}') {
+                ++p;
+                break;
+              }
+              return false;
+            }
+          }
+
+          skip_ws();
+          if (p < end && *p == ',') {
+            ++p;
+            continue;
+          }
+          if (p < end && *p == '}') {
+            ++p;
+            break;
+          }
+          return false;
+        }
+      }
+    } else {
+      return false;  // unexpected top-level key -> safe DOM fallback
+    }
+
+    skip_ws();
+    if (p < end && *p == ',') {
+      ++p;
+      continue;
+    }
+    if (p < end && *p == '}') {
+      ++p;
+      break;
+    }
+    return false;
+  }
+
+  skip_ws();
+  if (p != end || !is_allmids || !seen_mids) return false;
+
+  // Whole frame validated cleanly: emit ticks strictly in asset_filters order.
+  for (std::size_t i = 0; i < n_filters; ++i) {
+    if (!matched[i]) continue;
+    const auto px = parse_ws_price(matched_px[i]);
+    if (!px.has_value() || *px <= 0) continue;
+    schemas::v1::TickV1 tick;
+    tick.base = asset_filters[i];
+    tick.mark_micro = *px;
+    tick.bid_micro = *px;
+    tick.ask_micro = *px;
+    tick.at_ns = now_ns;
+    bus.publish(std::move(tick));
+    ++stats.ticks_emitted;
+  }
+  return true;
 }
 
 }  // namespace
@@ -82,6 +245,10 @@ WsParseStats parse_hl_ws_message(std::string_view text,
                                  core::EventBus& bus,
                                  std::unordered_set<std::uint64_t>* seen_tids) {
   WsParseStats stats;
+  if (!asset_filters.empty() &&
+      try_parse_allmids_fast(text, asset_filters, now_ns, bus, stats)) {
+    return stats;
+  }
   nlohmann::json j;
   try {
     j = nlohmann::json::parse(text);
@@ -285,6 +452,11 @@ void HyperliquidWsFeed::loop_() {
       static_cast<std::int64_t>(std::max(1000, cfg_.ping_interval_ms)) * 1'000'000LL;
 
   std::unordered_set<std::uint64_t> seen_tids;
+  const std::vector<std::string> resolved_filters =
+      !cfg_.asset_filters.empty()
+          ? cfg_.asset_filters
+          : (cfg_.asset_filter.empty() ? std::vector<std::string>{}
+                                       : parse_asset_list(cfg_.asset_filter));
   bool ever_connected = false;
 
   while (!stop_.load(std::memory_order_acquire)) {
@@ -347,13 +519,8 @@ void HyperliquidWsFeed::loop_() {
       const WsPollResult res = ws_.poll_message(slice_ms);
       if (res.status == WsPollResult::Status::Message) {
         messages_received_.fetch_add(1, std::memory_order_relaxed);
-        const auto filters = !cfg_.asset_filters.empty()
-                                 ? cfg_.asset_filters
-                                 : (cfg_.asset_filter.empty()
-                                        ? std::vector<std::string>{}
-                                        : parse_asset_list(cfg_.asset_filter));
         const auto st =
-            parse_hl_ws_message(res.text, filters, clock_.now_ns(), bus_, &seen_tids);
+            parse_hl_ws_message(res.text, resolved_filters, clock_.now_ns(), bus_, &seen_tids);
         if (st.ticks_emitted > 0) {
           ticks_published_.fetch_add(st.ticks_emitted, std::memory_order_relaxed);
         }

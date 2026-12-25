@@ -291,11 +291,16 @@ std::vector<std::uint8_t> ws_encode_frame(WsOpcode opcode,
   return out;
 }
 
-core::Result<std::optional<WsFrame>> ws_decode_frame(std::vector<std::uint8_t>& buf) {
-  if (buf.size() < 2) return std::optional<WsFrame>{std::nullopt};
+namespace {
 
-  const std::uint8_t b0 = buf[0];
-  const std::uint8_t b1 = buf[1];
+core::Result<std::optional<WsFrame>> ws_decode_frame_at(const std::uint8_t* data,
+                                                        std::size_t size,
+                                                        std::size_t& consumed) {
+  consumed = 0;
+  if (size < 2) return std::optional<WsFrame>{std::nullopt};
+
+  const std::uint8_t b0 = data[0];
+  const std::uint8_t b1 = data[1];
   const bool fin = (b0 & 0x80) != 0;
   const auto opcode = static_cast<WsOpcode>(b0 & 0x0F);
   const bool masked = (b1 & 0x80) != 0;
@@ -303,14 +308,14 @@ core::Result<std::optional<WsFrame>> ws_decode_frame(std::vector<std::uint8_t>& 
   std::size_t pos = 2;
 
   if (len == 126) {
-    if (buf.size() < pos + 2) return std::optional<WsFrame>{std::nullopt};
-    len = (static_cast<std::uint64_t>(buf[pos]) << 8) | buf[pos + 1];
+    if (size < pos + 2) return std::optional<WsFrame>{std::nullopt};
+    len = (static_cast<std::uint64_t>(data[pos]) << 8) | data[pos + 1];
     pos += 2;
   } else if (len == 127) {
-    if (buf.size() < pos + 8) return std::optional<WsFrame>{std::nullopt};
+    if (size < pos + 8) return std::optional<WsFrame>{std::nullopt};
     len = 0;
     for (int i = 0; i < 8; ++i) {
-      len = (len << 8) | buf[pos + static_cast<std::size_t>(i)];
+      len = (len << 8) | data[pos + static_cast<std::size_t>(i)];
     }
     pos += 8;
   }
@@ -321,25 +326,43 @@ core::Result<std::optional<WsFrame>> ws_decode_frame(std::vector<std::uint8_t>& 
 
   std::uint8_t mask_key[4] = {0, 0, 0, 0};
   if (masked) {
-    if (buf.size() < pos + 4) return std::optional<WsFrame>{std::nullopt};
-    std::memcpy(mask_key, buf.data() + pos, 4);
+    if (size < pos + 4) return std::optional<WsFrame>{std::nullopt};
+    std::memcpy(mask_key, data + pos, 4);
     pos += 4;
   }
 
   const auto plen = static_cast<std::size_t>(len);
-  if (buf.size() < pos + plen) return std::optional<WsFrame>{std::nullopt};
+  if (size < pos + plen) return std::optional<WsFrame>{std::nullopt};
 
   WsFrame frame;
   frame.fin = fin;
   frame.opcode = opcode;
-  frame.payload.resize(plen);
-  for (std::size_t i = 0; i < plen; ++i) {
-    const std::uint8_t b = buf[pos + i];
-    frame.payload[i] = static_cast<char>(masked ? (b ^ mask_key[i & 3]) : b);
+  if (!masked) {
+    frame.payload.assign(reinterpret_cast<const char*>(data + pos), plen);
+  } else {
+    frame.payload.resize(plen);
+    for (std::size_t i = 0; i < plen; ++i) {
+      frame.payload[i] = static_cast<char>(data[pos + i] ^ mask_key[i & 3]);
+    }
   }
 
-  buf.erase(buf.begin(), buf.begin() + static_cast<std::ptrdiff_t>(pos + plen));
+  consumed = pos + plen;
   return std::optional<WsFrame>{std::move(frame)};
+}
+
+}  // namespace
+
+core::Result<std::optional<WsFrame>> ws_decode_frame(std::vector<std::uint8_t>& buf) {
+  std::size_t consumed = 0;
+  auto res = ws_decode_frame_at(buf.data(), buf.size(), consumed);
+  if (res.has_value() && res->has_value() && consumed > 0) {
+    if (consumed == buf.size()) {
+      buf.clear();
+    } else {
+      buf.erase(buf.begin(), buf.begin() + static_cast<std::ptrdiff_t>(consumed));
+    }
+  }
+  return res;
 }
 
 // --- TlsWsTransport ----------------------------------------------------------
@@ -365,6 +388,7 @@ void TlsWsTransport::cleanup_() {
     sock_ = -1;
   }
   rx_buf_.clear();
+  rx_head_ = 0;
   frag_buf_.clear();
   in_fragment_ = false;
 }
@@ -557,13 +581,25 @@ WsPollResult TlsWsTransport::poll_message(int timeout_ms) {
 
   bool first_wait = true;
   while (true) {
-    // Drain any already-buffered complete frames before hitting the socket.
-    auto decoded = ws_decode_frame(rx_buf_);
+    // Drain any already-buffered complete frames via cursor (avoids O(N) erase per frame).
+    std::size_t consumed = 0;
+    auto decoded =
+        ws_decode_frame_at(rx_buf_.data() + rx_head_, rx_buf_.size() - rx_head_, consumed);
     if (!decoded.has_value()) {
       cleanup_();
       return {WsPollResult::Status::Error, {}, decoded.error().message};
     }
     if (decoded->has_value()) {
+      rx_head_ += consumed;
+      if (rx_head_ == rx_buf_.size()) {
+        rx_buf_.clear();
+        rx_head_ = 0;
+      } else if (rx_head_ >= 65536 || (rx_head_ >= 4096 && rx_head_ * 2 >= rx_buf_.size())) {
+        const std::size_t rem = rx_buf_.size() - rx_head_;
+        std::memmove(rx_buf_.data(), rx_buf_.data() + rx_head_, rem);
+        rx_buf_.resize(rem);
+        rx_head_ = 0;
+      }
       WsFrame f = std::move(**decoded);
       if (f.opcode == WsOpcode::Ping) {
         const auto pong = ws_encode_frame(WsOpcode::Pong, f.payload, /*mask=*/true);
