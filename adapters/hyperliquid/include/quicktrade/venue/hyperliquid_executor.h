@@ -125,6 +125,9 @@ class HyperliquidExecutor final : public exec::OrderExecutor {
   // Exchange info / reconciliation endpoints (POST /info)
   core::Result<std::size_t> refresh_meta();
   core::Result<std::unordered_map<std::string, core::Price>> fetch_all_mids();
+  // Feed live WebSocket mid ticks into the executor cache so emergency close() and
+  // clearinghouse position marks never rely on stale boot-time allMids prices.
+  void update_mid(std::string_view coin, core::Price mid_micro, core::Nanos at_ns = 0);
   core::Result<ClearinghouseSummary> fetch_clearinghouse_state(account::Account& mirror);
   core::Result<std::vector<HlCancelWire>> fetch_open_orders();
   core::Result<std::vector<HlOpenOrder>> fetch_open_orders_detailed();
@@ -180,8 +183,13 @@ class HyperliquidExecutor final : public exec::OrderExecutor {
   mutable std::mutex meta_mu_;
   std::unordered_map<std::string, AssetMeta> meta_;
 
+  struct MidSample {
+    core::Price price_micro{0};
+    core::Nanos at_ns{0};
+  };
+
   mutable std::mutex mids_mu_;
-  std::unordered_map<std::string, core::Price> last_mids_;
+  std::unordered_map<std::string, MidSample> last_mids_;
 
   std::mutex nonce_mu_;
   std::uint64_t last_nonce_ms_{0};

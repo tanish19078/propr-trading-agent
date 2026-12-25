@@ -431,6 +431,32 @@ int HyperliquidRunner::run() {
     QUICKTRADE_LOG_WARN("initial frontendOpenOrders check failed: {}", open_orders.error().message);
   }
 
+  std::vector<std::uint8_t> last_persisted_trail_blob;
+  bool has_persisted_trail_blob = false;
+  bool has_checkpoint = false;
+  account::Account::Snapshot last_checkpoint_snap{};
+  core::Nanos last_checkpoint_ns = 0;
+  core::Nanos last_open_orders_sweep_ns = boot_ns;
+  constexpr core::Nanos kCheckpointHeartbeatNs = 300LL * 1'000'000'000LL;
+  constexpr core::Nanos kFlatOpenOrderSweepNs = 60LL * 1'000'000'000LL;
+
+  auto maybe_write_checkpoint = [&](core::Nanos at_ns) {
+    const auto as = account.snapshot();
+    const bool changed = !has_checkpoint ||
+                         as.balance != last_checkpoint_snap.balance ||
+                         as.unrealized_pnl != last_checkpoint_snap.unrealized_pnl ||
+                         as.isolated_margin != last_checkpoint_snap.isolated_margin ||
+                         as.equity != last_checkpoint_snap.equity ||
+                         as.high_water_mark != last_checkpoint_snap.high_water_mark;
+    if (changed || (at_ns - last_checkpoint_ns) >= kCheckpointHeartbeatNs) {
+      journal.write_snapshot({at_ns, as.balance, as.unrealized_pnl, as.isolated_margin,
+                              as.equity, as.high_water_mark, "checkpoint"});
+      last_checkpoint_snap = as;
+      last_checkpoint_ns = at_ns;
+      has_checkpoint = true;
+    }
+  };
+
   auto sync_trail_and_account_stops = [&](bool persist_blob) {
     const auto positions = account.open_positions();
     std::vector<std::string> open_names;
@@ -453,7 +479,12 @@ int HyperliquidRunner::run() {
     }
     trail.prune_except(open_names);
     if (persist_blob) {
-      journal.put_strategy_state("trailing_stops", trail.serialize_json(), clock.now_ns());
+      auto blob = trail.serialize_json();
+      if (!has_persisted_trail_blob || blob != last_persisted_trail_blob) {
+        journal.put_strategy_state("trailing_stops", blob, clock.now_ns());
+        last_persisted_trail_blob = std::move(blob);
+        has_persisted_trail_blob = true;
+      }
     }
   };
   sync_trail_and_account_stops(/*persist_blob=*/false);
@@ -750,6 +781,7 @@ int HyperliquidRunner::run() {
                       need_reconcile = true;
                     }
                   } else if constexpr (std::is_same_v<T, schemas::v1::TickV1>) {
+                    exec.update_mid(e.base, e.mark_micro, e.at_ns);
                     if (strategies.find(e.base) != strategies.end()) {
                       last_good_tick_ns = e.at_ns;
                       if (on_price_tick(e.base, e.mark_micro, e.at_ns)) {
@@ -778,24 +810,32 @@ int HyperliquidRunner::run() {
                                                : reconcile_ns;
       if (!dry_run_shadow_equity &&
           (need_reconcile || (now_ns - last_reconcile_ns) >= due_ns)) {
+        const bool event_triggered = need_reconcile;
         need_reconcile = false;
         last_reconcile_ns = now_ns;
         auto ch = exec.fetch_clearinghouse_state(account);
         if (ch.has_value()) {
-          if (auto open_det = exec.fetch_open_orders_detailed(); open_det.has_value()) {
-            live_stops_by_coin.clear();
-            for (const auto& o : *open_det) {
-              if (o.reduce_only && o.is_trigger &&
-                  (o.order_type.find("Stop") != std::string::npos ||
-                   o.order_type.find("stop") != std::string::npos)) {
-                live_stops_by_coin[o.coin] = o;
+          const bool need_open_orders =
+              ch->open_positions > 0 || !trail.empty() || event_triggered ||
+              sm.state() == app::AppState::Blind ||
+              (now_ns - last_open_orders_sweep_ns) >= kFlatOpenOrderSweepNs;
+          if (need_open_orders) {
+            last_open_orders_sweep_ns = now_ns;
+            if (auto open_det = exec.fetch_open_orders_detailed(); open_det.has_value()) {
+              live_stops_by_coin.clear();
+              for (const auto& o : *open_det) {
+                if (o.reduce_only && o.is_trigger &&
+                    (o.order_type.find("Stop") != std::string::npos ||
+                     o.order_type.find("stop") != std::string::npos)) {
+                  live_stops_by_coin[o.coin] = o;
+                }
               }
             }
+          } else {
+            live_stops_by_coin.clear();
           }
           sync_trail_and_account_stops(/*persist_blob=*/true);
-          const auto as = account.snapshot();
-          journal.write_snapshot({now_ns, as.balance, as.unrealized_pnl, as.isolated_margin,
-                                  as.equity, as.high_water_mark, "checkpoint"});
+          maybe_write_checkpoint(now_ns);
           ++consecutive_clean_reconciles;
           if (ws_connected && sm.state() == app::AppState::Blind &&
               consecutive_clean_reconciles >= 2) {
@@ -844,23 +884,31 @@ int HyperliquidRunner::run() {
       last_good_tick_ns = now_ns;
       if (!dry_run_shadow_equity &&
           (need_reconcile || polls % reconcile_every == 0 || sm.state() == app::AppState::Blind)) {
+        const bool event_triggered = need_reconcile;
         need_reconcile = false;
         auto ch = exec.fetch_clearinghouse_state(account);
         if (ch.has_value()) {
-          if (auto open_det = exec.fetch_open_orders_detailed(); open_det.has_value()) {
-            live_stops_by_coin.clear();
-            for (const auto& o : *open_det) {
-              if (o.reduce_only && o.is_trigger &&
-                  (o.order_type.find("Stop") != std::string::npos ||
-                   o.order_type.find("stop") != std::string::npos)) {
-                live_stops_by_coin[o.coin] = o;
+          const bool need_open_orders =
+              ch->open_positions > 0 || !trail.empty() || event_triggered ||
+              sm.state() == app::AppState::Blind ||
+              (now_ns - last_open_orders_sweep_ns) >= kFlatOpenOrderSweepNs;
+          if (need_open_orders) {
+            last_open_orders_sweep_ns = now_ns;
+            if (auto open_det = exec.fetch_open_orders_detailed(); open_det.has_value()) {
+              live_stops_by_coin.clear();
+              for (const auto& o : *open_det) {
+                if (o.reduce_only && o.is_trigger &&
+                    (o.order_type.find("Stop") != std::string::npos ||
+                     o.order_type.find("stop") != std::string::npos)) {
+                  live_stops_by_coin[o.coin] = o;
+                }
               }
             }
+          } else {
+            live_stops_by_coin.clear();
           }
           sync_trail_and_account_stops(/*persist_blob=*/true);
-          const auto as = account.snapshot();
-          journal.write_snapshot({now_ns, as.balance, as.unrealized_pnl, as.isolated_margin,
-                                  as.equity, as.high_water_mark, "checkpoint"});
+          maybe_write_checkpoint(now_ns);
           ++consecutive_clean_reconciles;
           if (sm.state() == app::AppState::Blind && consecutive_clean_reconciles >= 2) {
             QUICKTRADE_LOG_INFO("reconcile clean ({}x) -> recovering BLIND -> LIVE",

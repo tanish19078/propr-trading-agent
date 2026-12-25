@@ -505,4 +505,45 @@ TEST(HyperliquidExecutorTest, AmendStopLossSignsModifyActionAndResolvesFrontendO
   EXPECT_TRUE(HyperliquidSigner::verify_digest(digest, sig, kTestAddress));
 }
 
+TEST(HyperliquidExecutorTest, CloseUsesLiveWsUpdatedMidAndRefreshesStaleMark) {
+  MockHttpTransport http;
+  test_support::FakeClock clock{1'700'000'000LL * 1'000'000'000LL};
+  auto signer = HyperliquidSigner::from_hex_key(kTestPrivKey);
+  ASSERT_TRUE(signer.has_value());
+
+  auto exec_res = HyperliquidExecutor::create(HyperliquidConfig{}, std::move(*signer), http, clock);
+  ASSERT_TRUE(exec_res.has_value());
+  auto& exec = **exec_res;
+  ASSERT_TRUE(exec.refresh_meta().has_value());
+  ASSERT_TRUE(exec.fetch_all_mids().has_value());  // boot BTC mid = 65000
+
+  // 1. Live WS tick moves BTC +15% to 74,750: emergency close must price off 74,750,
+  //    NOT the stale boot mid of 65,000, and needs zero extra /info call.
+  exec.update_mid("BTC", 74'750'000'000LL, clock.now_ns());
+  const std::size_t reqs_before = http.requests.size();
+  const auto close1 = exec.close("BTC", "long", 10'000'000LL);
+  EXPECT_EQ(close1.status, schemas::v1::ExecutionStatusV1::Filled);
+  EXPECT_EQ(http.requests.size(), reqs_before + 1);  // only POST /exchange, no /info fetch
+  const auto posted1 = nlohmann::json::parse(http.requests.back().body);
+  // 74,750 * (1 - 0.03) = 72,507.5 -> 5 sig figs floor = "72507"
+  EXPECT_EQ(posted1["action"]["orders"][0]["p"], "72507");
+
+  // 2. Clearinghouse reconcile also stamps open positions with live WS mid (74,750).
+  account::Account acct;
+  ASSERT_TRUE(exec.fetch_clearinghouse_state(acct).has_value());
+  const auto pos = acct.open_positions();
+  ASSERT_EQ(pos.size(), 1u);
+  EXPECT_EQ(pos[0].mark_price, 74'750'000'000LL);
+
+  // 3. Advance clock past 5s staleness window: close() must automatically refresh allMids!
+  clock.advance(6'000'000'000LL);
+  const std::size_t reqs_before_stale = http.requests.size();
+  const auto close2 = exec.close("BTC", "long", 10'000'000LL);
+  EXPECT_EQ(close2.status, schemas::v1::ExecutionStatusV1::Filled);
+  EXPECT_EQ(http.requests.size(), reqs_before_stale + 2);  // /info allMids + /exchange
+  const auto posted2 = nlohmann::json::parse(http.requests.back().body);
+  // Fresh allMids mock returns 65000; 65000 * 0.97 = 63050.
+  EXPECT_EQ(posted2["action"]["orders"][0]["p"], "63050");
+}
+
 }  // namespace

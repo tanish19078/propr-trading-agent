@@ -398,11 +398,23 @@ HyperliquidExecutor::fetch_all_mids() {
   }
   auto parsed = parse_mids_json(resp.body);
   if (!parsed.has_value()) return parsed.error();
+  const core::Nanos now_ns = clock_.now_ns();
   {
     std::lock_guard<std::mutex> lock(mids_mu_);
-    last_mids_ = *parsed;
+    for (const auto& [coin, px] : *parsed) {
+      last_mids_[coin] = MidSample{px, now_ns};
+    }
   }
   return parsed;
+}
+
+void HyperliquidExecutor::update_mid(std::string_view coin,
+                                     core::Price mid_micro,
+                                     core::Nanos at_ns) {
+  if (coin.empty() || mid_micro <= 0) return;
+  const core::Nanos ts = (at_ns > 0) ? at_ns : clock_.now_ns();
+  std::lock_guard<std::mutex> lock(mids_mu_);
+  last_mids_[std::string(coin)] = MidSample{mid_micro, ts};
 }
 
 core::Result<ClearinghouseSummary> HyperliquidExecutor::fetch_clearinghouse_state(
@@ -448,12 +460,6 @@ core::Result<ClearinghouseSummary> HyperliquidExecutor::fetch_clearinghouse_stat
   core::Money cross_margin = 0;
   std::vector<account::Position> parsed_positions;
 
-  std::unordered_map<std::string, core::Price> mids_copy;
-  {
-    std::lock_guard<std::mutex> lock(mids_mu_);
-    mids_copy = last_mids_;
-  }
-
   if (j.contains("assetPositions") && j["assetPositions"].is_array()) {
     for (const auto& ap : j["assetPositions"]) {
       if (!ap.is_object() || !ap.contains("position") || !ap["position"].is_object()) continue;
@@ -473,11 +479,7 @@ core::Result<ClearinghouseSummary> HyperliquidExecutor::fetch_clearinghouse_stat
       if (auto ep = parse_hl_price(json_string_field(p, "entryPx")); ep.has_value()) {
         pos.entry_price = *ep;
       }
-      if (const auto mit = mids_copy.find(coin); mit != mids_copy.end()) {
-        pos.mark_price = mit->second;
-      } else {
-        pos.mark_price = pos.entry_price;
-      }
+      pos.mark_price = pos.entry_price;
       if (auto up = parse_hl_money(json_string_field(p, "unrealizedPnl")); up.has_value()) {
         pos.unrealized_pnl = *up;
       }
@@ -496,6 +498,17 @@ core::Result<ClearinghouseSummary> HyperliquidExecutor::fetch_clearinghouse_stat
       }
       total_upnl += pos.unrealized_pnl;
       parsed_positions.push_back(std::move(pos));
+    }
+  }
+
+  // Stamp live marks only for actually open positions (avoids cloning 200+ mids when flat).
+  if (!parsed_positions.empty()) {
+    std::lock_guard<std::mutex> lock(mids_mu_);
+    for (auto& pos : parsed_positions) {
+      if (const auto mit = last_mids_.find(pos.asset.base);
+          mit != last_mids_.end() && mit->second.price_micro > 0) {
+        pos.mark_price = mit->second.price_micro;
+      }
     }
   }
 
@@ -1059,24 +1072,34 @@ schemas::v1::ExecutionReportV1 HyperliquidExecutor::close(const std::string& ass
   }
   const core::Qty wire_qty_nano = parse_hl_qty(sz_str).value_or(quantity_nano);
 
+  constexpr core::Nanos kMaxCloseMidAgeNs = 5'000'000'000LL;
+  const core::Nanos now_ns = clock_.now_ns();
   core::Price mark = 0;
+  core::Nanos mid_at_ns = 0;
   {
     std::lock_guard<std::mutex> lock(mids_mu_);
     if (const auto it = last_mids_.find(asset_base); it != last_mids_.end()) {
-      mark = it->second;
+      mark = it->second.price_micro;
+      mid_at_ns = it->second.at_ns;
     }
   }
-  if (mark <= 0) {
+  const bool mid_stale = (mid_at_ns > 0 && now_ns > mid_at_ns &&
+                          (now_ns - mid_at_ns) > kMaxCloseMidAgeNs);
+  if (mark <= 0 || mid_stale) {
     auto mids = fetch_all_mids();
-    if (!mids.has_value()) {
+    if (mids.has_value()) {
+      if (const auto it = mids->find(asset_base); it != mids->end()) {
+        mark = it->second;
+      }
+    } else if (mark <= 0) {
       ExecutionReportV1 rep;
       rep.status = ExecutionStatusV1::NetworkError;
       rep.detail = "close failed to fetch mark: " + mids.error().message;
-      rep.at_ns = clock_.now_ns();
+      rep.at_ns = now_ns;
       return rep;
-    }
-    if (const auto it = mids->find(asset_base); it != mids->end()) {
-      mark = it->second;
+    } else {
+      QUICKTRADE_LOG_WARN("close({}) stale-mid refresh failed ({}); falling back to cached mark",
+                          asset_base, mids.error().message);
     }
   }
   if (mark <= 0) {

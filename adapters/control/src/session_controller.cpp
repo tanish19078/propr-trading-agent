@@ -751,6 +751,7 @@ void SessionController::run_hl_loop_(StartSessionRequest req,
                                             " (oid=" + std::to_string(e.oid) + ")");
                   }
                 } else if constexpr (std::is_same_v<T, schemas::v1::TickV1>) {
+                  exec.update_mid(e.base, e.mark_micro, e.at_ns);
                   if (const auto sit = strategies.find(e.base); sit != strategies.end()) {
                     latest_prices[e.base] = e.mark_micro;
                     if (e.base == coins.front()) last_px = e.mark_micro;
