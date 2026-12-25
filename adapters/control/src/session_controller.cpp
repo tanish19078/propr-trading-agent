@@ -27,6 +27,7 @@
 #include "quicktrade/risk/rate_limiter.h"
 #include "quicktrade/risk/risk_engine.h"
 #include "quicktrade/risk/sizing_policy.h"
+#include "quicktrade/risk/trailing_stop.h"
 #include "quicktrade/sim/exchange_simulator.h"
 #include "quicktrade/strategy/market_snapshot.h"
 #include "quicktrade/strategy/strategy.h"
@@ -571,7 +572,29 @@ void SessionController::run_hl_loop_(StartSessionRequest req,
   engine.set_daily_snapshot(account.equity());
 
   persist::Journal journal(req.dry_run ? ":memory:" : cfg_.paths.journal_path);
+  const core::Nanos boot_ns = clock.now_ns();
+  const auto wal = journal.reconstruct_state(boot_ns);
+  if (wal.max_hwm_micro > 0) account.raise_high_water_mark(wal.max_hwm_micro);
+  if (wal.daily_reset_matches_utc_day(boot_ns) && wal.last_daily_reset->equity > 0) {
+    engine.set_daily_snapshot(wal.last_daily_reset->equity);
+  } else {
+    const auto as = account.snapshot();
+    journal.write_snapshot({boot_ns, as.balance, as.unrealized_pnl, as.isolated_margin,
+                            as.equity, as.high_water_mark, "daily_reset"});
+  }
+  engine.restore_loss_streak(wal.consecutive_losses, wal.last_loss_ns);
+
+  risk::TrailingStopTracker trail(risk::TrailingStopTracker::Config{
+      .breakeven_trigger_r_bps = cfg_.limits.breakeven_trigger_r_bps,
+      .trail_distance_r_bps = cfg_.limits.trail_distance_r_bps,
+      .round_trip_cost_bps = cfg_.limits.round_trip_cost_bps,
+      .min_amend_bps = 10,
+  });
+  if (auto blob = journal.get_strategy_state("trailing_stops"); blob.has_value()) {
+    (void)trail.deserialize_json(*blob);
+  }
   exec::OrderManager order_manager(exec, journal, sm, clock, secret);
+  order_manager.retry_unresolved();
 
   std::unordered_map<std::string, std::unique_ptr<strategy::Strategy>> strategies;
   bool all_strategies_loaded = true;
@@ -713,6 +736,20 @@ void SessionController::run_hl_loop_(StartSessionRequest req,
                   push_event_("ok", "Fill: " + e.side + " " + e.asset_base + " " +
                                         core::format_qty_nano(e.quantity_nano) + " @ $" +
                                         core::format_price_micro(e.price_micro));
+                } else if constexpr (std::is_same_v<T, schemas::v1::OrderUpdateV1>) {
+                  if (e.reduce_only && e.oid > 0 && e.status == "open") {
+                    if (const auto ts = trail.get(e.asset_base); ts.has_value()) {
+                      if (ts->sl_cloid.empty() || e.cloid == ts->sl_cloid) {
+                        trail.set_sl_oid(e.asset_base, e.oid, e.cloid);
+                      }
+                    }
+                  }
+                  if (e.status == "filled" || e.status == "triggered" ||
+                      e.status == "canceled" || e.status == "rejected") {
+                    need_reconcile = true;
+                    push_event_("info", "Order " + e.asset_base + " " + e.status +
+                                            " (oid=" + std::to_string(e.oid) + ")");
+                  }
                 } else if constexpr (std::is_same_v<T, schemas::v1::TickV1>) {
                   if (const auto sit = strategies.find(e.base); sit != strategies.end()) {
                     latest_prices[e.base] = e.mark_micro;
@@ -737,6 +774,27 @@ void SessionController::run_hl_loop_(StartSessionRequest req,
                       next_day_ns = core::Clock::next_utc_midnight_ns(e.at_ns);
                     }
 
+                    if (sm.allows_new_entries()) {
+                      if (const auto new_stop = trail.evaluate_mark(e.base, e.mark_micro);
+                          new_stop.has_value()) {
+                        if (const auto ts = trail.get(e.base); ts.has_value()) {
+                          auto ares = exec.amend_stop_loss(
+                              e.base, ts->side, ts->quantity_nano, *new_stop,
+                              ts->sl_oid > 0 ? std::optional<std::uint64_t>{ts->sl_oid}
+                                             : std::nullopt,
+                              ts->sl_cloid);
+                          if (ares.has_value()) {
+                            trail.confirm_stop_amended(e.base, *new_stop, *ares);
+                            account.set_position_stop(e.base, *new_stop);
+                            journal.put_strategy_state("trailing_stops", trail.serialize_json(),
+                                                       e.at_ns);
+                            push_event_("ok", "SL trailed " + e.base + " -> $" +
+                                                  core::format_price_micro(*new_stop));
+                          }
+                        }
+                      }
+                    }
+
                     if (sm.allows_new_entries() && !account.has_open_position(e.base)) {
                       if (auto intent = sit->second->on_market(snap)) {
                         if (intent->intent_uuid.empty()) intent->intent_uuid = ulid.next();
@@ -744,7 +802,28 @@ void SessionController::run_hl_loop_(StartSessionRequest req,
                         if (d.outcome != schemas::v1::RiskOutcomeV1::Reject &&
                             d.command.has_value()) {
                           ++orders_sent;
-                          const auto rep = order_manager.execute(*d.command);
+                          const auto& cmd = *d.command;
+                          const auto rep = order_manager.execute(cmd);
+                          if (rep.status == schemas::v1::ExecutionStatusV1::Filled ||
+                              rep.status == schemas::v1::ExecutionStatusV1::PartiallyFilled) {
+                            const auto pside = (cmd.position_side == "short")
+                                                   ? core::PositionSide::Short
+                                                   : core::PositionSide::Long;
+                            const core::Price epx = rep.average_fill_price_micro > 0
+                                                        ? rep.average_fill_price_micro
+                                                        : e.mark_micro;
+                            const std::string cl =
+                                (cmd.stop_intent_id.has_value() && !cmd.stop_intent_id->empty())
+                                    ? venue::cloid_from_id(*cmd.stop_intent_id)
+                                    : std::string{};
+                            trail.register_position(e.base, pside, rep.filled_quantity_nano, epx,
+                                                    cmd.stop_trigger_price_micro.value_or(0), 0, cl);
+                            if (cmd.stop_trigger_price_micro.has_value()) {
+                              account.set_position_stop(e.base, *cmd.stop_trigger_price_micro);
+                            }
+                            journal.put_strategy_state("trailing_stops", trail.serialize_json(),
+                                                       e.at_ns);
+                          }
                           push_event_("info", "Order submitted " + e.base + " (" + rep.detail + ")");
                           need_reconcile = true;
                         }

@@ -101,7 +101,51 @@ WsParseStats parse_hl_ws_message(std::string_view text,
   }
 
   const auto data_it = j.find("data");
-  if (data_it == j.end() || !data_it->is_object()) return stats;
+  if (data_it == j.end()) return stats;
+
+  if (ch == "orderUpdates") {
+    if (!data_it->is_array()) return stats;
+    for (const auto& item : *data_it) {
+      if (!item.is_object() || !item.contains("order") || !item["order"].is_object()) continue;
+      const auto& ord = item["order"];
+      const std::string coin = jstr(ord, "coin");
+      if (coin.empty()) continue;
+
+      schemas::v1::OrderUpdateV1 u;
+      u.asset_base = coin;
+      const std::string raw_side = jstr(ord, "side");
+      u.side = (raw_side == "B" || raw_side == "buy") ? "buy" : "sell";
+      if (ord.contains("oid") && ord["oid"].is_number_unsigned()) {
+        u.oid = ord["oid"].get<std::uint64_t>();
+      }
+      u.cloid = jstr(ord, "cloid");
+      u.status = jstr(item, "status");
+      if (const auto lp = parse_ws_price(jstr(ord, "limitPx")); lp.has_value()) {
+        u.limit_px_micro = *lp;
+      }
+      if (const auto sz = parse_ws_qty(jstr(ord, "sz")); sz.has_value()) {
+        u.remaining_qty_nano = *sz;
+      }
+      if (const auto osz = parse_ws_qty(jstr(ord, "origSz")); osz.has_value()) {
+        u.orig_qty_nano = *osz;
+      } else {
+        u.orig_qty_nano = u.remaining_qty_nano;
+      }
+      u.reduce_only = ord.value("reduceOnly", false);
+      if (item.contains("statusTimestamp") && item["statusTimestamp"].is_number_integer()) {
+        u.at_ns = item["statusTimestamp"].get<std::int64_t>() * 1'000'000LL;
+      } else if (ord.contains("timestamp") && ord["timestamp"].is_number_integer()) {
+        u.at_ns = ord["timestamp"].get<std::int64_t>() * 1'000'000LL;
+      } else {
+        u.at_ns = now_ns;
+      }
+      bus.publish(std::move(u));
+      ++stats.order_updates_emitted;
+    }
+    return stats;
+  }
+
+  if (!data_it->is_object()) return stats;
   const auto& data = *data_it;
 
   if (ch == "allMids") {
@@ -253,7 +297,7 @@ void HyperliquidWsFeed::loop_() {
       continue;
     }
 
-    // Subscribe to allMids (+ userFills when user address provided).
+    // Subscribe to allMids (+ userFills & orderUpdates when user address provided).
     auto sub1 = ws_.send_text(R"({"method":"subscribe","subscription":{"type":"allMids"}})");
     bool sub_ok = sub1.has_value();
     if (sub_ok && !cfg_.user_address.empty()) {
@@ -261,6 +305,12 @@ void HyperliquidWsFeed::loop_() {
           R"({"method":"subscribe","subscription":{"type":"userFills","user":")" +
           cfg_.user_address + R"("}})";
       sub_ok = ws_.send_text(uf).has_value();
+    }
+    if (sub_ok && !cfg_.user_address.empty()) {
+      const std::string ou =
+          R"({"method":"subscribe","subscription":{"type":"orderUpdates","user":")" +
+          cfg_.user_address + R"("}})";
+      sub_ok = ws_.send_text(ou).has_value();
     }
     if (!sub_ok) {
       ws_.close();
@@ -309,6 +359,9 @@ void HyperliquidWsFeed::loop_() {
         }
         if (st.fills_emitted > 0) {
           fills_published_.fetch_add(st.fills_emitted, std::memory_order_relaxed);
+        }
+        if (st.order_updates_emitted > 0) {
+          order_updates_published_.fetch_add(st.order_updates_emitted, std::memory_order_relaxed);
         }
       } else if (res.status == WsPollResult::Status::Timeout) {
         continue;

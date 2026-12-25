@@ -15,6 +15,7 @@
 #include <thread>
 #include <type_traits>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "quicktrade/account/account.h"
@@ -33,6 +34,7 @@
 #include "quicktrade/risk/rate_limiter.h"
 #include "quicktrade/risk/risk_engine.h"
 #include "quicktrade/risk/sizing_policy.h"
+#include "quicktrade/risk/trailing_stop.h"
 #include "quicktrade/strategy/market_snapshot.h"
 #include "quicktrade/strategy/strategy.h"
 #include "quicktrade/venue/http_transport.h"
@@ -385,14 +387,39 @@ int HyperliquidRunner::run() {
     return 1;
   }
 
-  // Startup orphan-order reconciliation: if flat on clearinghouse but stale resting orders exist,
-  // record a divergence event in WAL and sweep them before entering LIVE (unless dry-run).
-  if (auto open_orders = exec.fetch_open_orders(); open_orders.has_value()) {
+  // Startup WAL crash recovery & orphan-order reconciliation.
+  const core::Nanos boot_ns = clock.now_ns();
+  const auto wal_recovery = journal.reconstruct_state(boot_ns);
+  if (wal_recovery.max_hwm_micro > 0) {
+    account.raise_high_water_mark(wal_recovery.max_hwm_micro);
+  }
+
+  risk::TrailingStopTracker trail(risk::TrailingStopTracker::Config{
+      .breakeven_trigger_r_bps = cfg_.limits.breakeven_trigger_r_bps,
+      .trail_distance_r_bps = cfg_.limits.trail_distance_r_bps,
+      .round_trip_cost_bps = cfg_.limits.round_trip_cost_bps,
+      .min_amend_bps = 10,
+  });
+  if (auto blob = journal.get_strategy_state("trailing_stops"); blob.has_value()) {
+    (void)trail.deserialize_json(*blob);
+  }
+
+  std::unordered_set<std::string> live_order_ids;
+  std::unordered_map<std::string, HlOpenOrder> live_stops_by_coin;
+  if (auto open_orders = exec.fetch_open_orders_detailed(); open_orders.has_value()) {
+    for (const auto& o : *open_orders) {
+      if (!o.cloid.empty()) live_order_ids.insert(o.cloid);
+      if (o.reduce_only && o.is_trigger &&
+          (o.order_type.find("Stop") != std::string::npos ||
+           o.order_type.find("stop") != std::string::npos)) {
+        live_stops_by_coin[o.coin] = o;
+      }
+    }
     if (init_state->open_positions == 0 && !open_orders->empty()) {
       QUICKTRADE_LOG_WARN("reconcile: {} orphan open order(s) found while account is flat",
                           open_orders->size());
       journal.write_event(
-          clock.now_ns(), "reconcile_divergence",
+          boot_ns, "reconcile_divergence",
           R"({"field":"open_orders","orphan_count":)" + std::to_string(open_orders->size()) + "}");
       if (!rc_.dry_run) {
         const auto crep = exec.cancel_all();
@@ -401,8 +428,35 @@ int HyperliquidRunner::run() {
       }
     }
   } else {
-    QUICKTRADE_LOG_WARN("initial openOrders check failed: {}", open_orders.error().message);
+    QUICKTRADE_LOG_WARN("initial frontendOpenOrders check failed: {}", open_orders.error().message);
   }
+
+  auto sync_trail_and_account_stops = [&](bool persist_blob) {
+    const auto positions = account.open_positions();
+    std::vector<std::string> open_names;
+    open_names.reserve(positions.size());
+    for (const auto& p : positions) {
+      open_names.push_back(p.asset.base);
+      std::optional<core::Price> venue_stop;
+      std::optional<std::uint64_t> venue_oid;
+      std::string venue_cloid;
+      if (const auto sit = live_stops_by_coin.find(p.asset.base); sit != live_stops_by_coin.end()) {
+        if (sit->second.trigger_px_micro > 0) venue_stop = sit->second.trigger_px_micro;
+        if (sit->second.oid > 0) venue_oid = sit->second.oid;
+        venue_cloid = sit->second.cloid;
+      }
+      trail.reconcile_position(p.asset.base, p.side, p.quantity, p.entry_price,
+                               venue_stop, venue_oid, venue_cloid);
+      if (const auto ts = trail.get(p.asset.base); ts.has_value() && ts->current_stop_micro > 0) {
+        account.set_position_stop(p.asset.base, ts->current_stop_micro);
+      }
+    }
+    trail.prune_except(open_names);
+    if (persist_blob) {
+      journal.put_strategy_state("trailing_stops", trail.serialize_json(), clock.now_ns());
+    }
+  };
+  sync_trail_and_account_stops(/*persist_blob=*/false);
 
   bool dry_run_shadow_equity = false;
   if (account.equity() <= 0 && rc_.dry_run) {
@@ -420,7 +474,7 @@ int HyperliquidRunner::run() {
   rules.max_daily_loss_abs = std::min(cfg_.rules.max_daily_loss, rules.initial_balance);
   rules.drawdown_type = "static";
 
-  core::Ulid ulid{static_cast<std::uint64_t>(clock.now_ns())};
+  core::Ulid ulid{static_cast<std::uint64_t>(boot_ns)};
   risk::RateLimiter rate(cfg_.limits.normal_rate_per_min,
                          cfg_.limits.reserved_rate_per_min, clock);
   risk::LeverageCap lev(cfg_.limits.max_leverage_btc_eth,
@@ -450,10 +504,29 @@ int HyperliquidRunner::run() {
                            .max_portfolio_open_risk_bps = cfg_.limits.max_portfolio_open_risk_bps,
                            .loss_streak_trigger = cfg_.limits.loss_streak_trigger,
                            .loss_streak_cooldown_s = cfg_.limits.loss_streak_cooldown_s});
-  engine.set_daily_snapshot(account.equity());
+
+  // Preserve today's UTC daily-reset baseline and active loss-streak cooldown across restarts.
+  if (wal_recovery.daily_reset_matches_utc_day(boot_ns) &&
+      wal_recovery.last_daily_reset->equity > 0) {
+    engine.set_daily_snapshot(wal_recovery.last_daily_reset->equity);
+    QUICKTRADE_LOG_INFO("WAL recovery: restored today's daily_snapshot=${}, HWM=${}, loss_streak={}",
+                        core::format_money_micro(wal_recovery.last_daily_reset->equity),
+                        core::format_money_micro(account.high_water_mark()),
+                        wal_recovery.consecutive_losses);
+  } else {
+    engine.set_daily_snapshot(account.equity());
+    const auto s = account.snapshot();
+    journal.write_snapshot({boot_ns, s.balance, s.unrealized_pnl, s.isolated_margin,
+                            s.equity, s.high_water_mark, "daily_reset"});
+  }
+  engine.restore_loss_streak(wal_recovery.consecutive_losses, wal_recovery.last_loss_ns);
 
   exec::OrderManager order_manager(exec, journal, sm, clock, secret);
-  order_manager.retry_unresolved();
+  const auto rec_sum = order_manager.reconcile_unresolved(live_order_ids);
+  if (rec_sum.reconciled_live > 0 || rec_sum.abandoned > 0) {
+    QUICKTRADE_LOG_INFO("WAL recovery: reconciled_live={}, abandoned_on_boot={}",
+                        rec_sum.reconciled_live, rec_sum.abandoned);
+  }
 
   // 2. Preflight green-check gates before entering LIVE.
   app::Preflight preflight;
@@ -509,6 +582,9 @@ int HyperliquidRunner::run() {
     if (now_ns >= next_day_ns) {
       engine.set_daily_snapshot(m.equity);
       next_day_ns = core::Clock::next_utc_midnight_ns(now_ns);
+      const auto as = account.snapshot();
+      journal.write_snapshot({now_ns, as.balance, as.unrealized_pnl, as.isolated_margin,
+                              as.equity, as.high_water_mark, "daily_reset"});
       journal.write_event(now_ns, "daily_reset",
                           R"({"equity_micro":)" + std::to_string(m.equity) + "}");
     }
@@ -527,6 +603,8 @@ int HyperliquidRunner::run() {
     return false;
   };
 
+  int stops_amended = 0;
+
   auto on_price_tick = [&](const std::string& coin, core::Price mid_micro,
                            core::Nanos now_ns) -> bool {
     auto& st = snap.asset(coin);
@@ -537,6 +615,33 @@ int HyperliquidRunner::run() {
 
     if (check_kill_and_midnight(now_ns)) return true;
 
+    // Live monotonic breakeven promotion & trailing-stop on-exchange amendment.
+    if (sm.allows_new_entries()) {
+      if (const auto new_stop = trail.evaluate_mark(coin, mid_micro); new_stop.has_value()) {
+        if (const auto ts = trail.get(coin); ts.has_value()) {
+          auto amend_res = exec.amend_stop_loss(
+              coin, ts->side, ts->quantity_nano, *new_stop,
+              ts->sl_oid > 0 ? std::optional<std::uint64_t>{ts->sl_oid} : std::nullopt,
+              ts->sl_cloid);
+          if (amend_res.has_value()) {
+            ++stops_amended;
+            trail.confirm_stop_amended(coin, *new_stop, *amend_res);
+            account.set_position_stop(coin, *new_stop);
+            journal.put_strategy_state("trailing_stops", trail.serialize_json(), now_ns);
+            journal.write_event(
+                now_ns, "stop_amended",
+                R"({"asset_base":")" + coin + R"(","new_stop_micro":)" +
+                    std::to_string(*new_stop) + R"(,"oid":)" + std::to_string(*amend_res) + "}");
+            QUICKTRADE_LOG_INFO("hyperliquid stop amended {} -> ${} (oid={})",
+                                coin, core::format_price_micro(*new_stop), *amend_res);
+          } else {
+            QUICKTRADE_LOG_WARN("hyperliquid stop amend failed for {}: {}",
+                                coin, amend_res.error().message);
+          }
+        }
+      }
+    }
+
     const auto sit = strategies.find(coin);
     if (sit != strategies.end() && sm.allows_new_entries() && !account.has_open_position(coin)) {
       if (auto intent = sit->second->on_market(snap)) {
@@ -545,7 +650,8 @@ int HyperliquidRunner::run() {
         if (decision.outcome != schemas::v1::RiskOutcomeV1::Reject &&
             decision.command.has_value()) {
           ++intents_sent;
-          const auto rep = order_manager.execute(*decision.command);
+          const auto& cmd = *decision.command;
+          const auto rep = order_manager.execute(cmd);
           QUICKTRADE_LOG_INFO("hyperliquid exec coin={} status={} filled={} avg_px={} detail={}",
                          coin,
                          static_cast<int>(rep.status),
@@ -555,6 +661,21 @@ int HyperliquidRunner::run() {
           if (rep.status == schemas::v1::ExecutionStatusV1::Filled ||
               rep.status == schemas::v1::ExecutionStatusV1::PartiallyFilled) {
             ++fills;
+            const auto pos_side = (cmd.position_side == "short") ? core::PositionSide::Short
+                                                                 : core::PositionSide::Long;
+            const core::Price entry_px = rep.average_fill_price_micro > 0
+                                             ? rep.average_fill_price_micro
+                                             : mid_micro;
+            const std::string sl_cloid =
+                (cmd.stop_intent_id.has_value() && !cmd.stop_intent_id->empty())
+                    ? cloid_from_id(*cmd.stop_intent_id)
+                    : std::string{};
+            trail.register_position(coin, pos_side, rep.filled_quantity_nano, entry_px,
+                                    cmd.stop_trigger_price_micro.value_or(0), 0, sl_cloid);
+            if (cmd.stop_trigger_price_micro.has_value()) {
+              account.set_position_stop(coin, *cmd.stop_trigger_price_micro);
+            }
+            journal.put_strategy_state("trailing_stops", trail.serialize_json(), now_ns);
             need_reconcile = true;
           }
         }
@@ -614,6 +735,20 @@ int HyperliquidRunner::run() {
                       sit->second->on_fill(e);
                     }
                     need_reconcile = true;
+                  } else if constexpr (std::is_same_v<T, schemas::v1::OrderUpdateV1>) {
+                    QUICKTRADE_LOG_INFO("hyperliquid_ws order_update {} {} oid={} status={}",
+                                        e.asset_base, e.side, e.oid, e.status);
+                    if (e.reduce_only && e.oid > 0 && e.status == "open") {
+                      if (const auto ts = trail.get(e.asset_base); ts.has_value()) {
+                        if (ts->sl_cloid.empty() || e.cloid == ts->sl_cloid) {
+                          trail.set_sl_oid(e.asset_base, e.oid, e.cloid);
+                        }
+                      }
+                    }
+                    if (e.status == "filled" || e.status == "triggered" ||
+                        e.status == "canceled" || e.status == "rejected") {
+                      need_reconcile = true;
+                    }
                   } else if constexpr (std::is_same_v<T, schemas::v1::TickV1>) {
                     if (strategies.find(e.base) != strategies.end()) {
                       last_good_tick_ns = e.at_ns;
@@ -647,6 +782,20 @@ int HyperliquidRunner::run() {
         last_reconcile_ns = now_ns;
         auto ch = exec.fetch_clearinghouse_state(account);
         if (ch.has_value()) {
+          if (auto open_det = exec.fetch_open_orders_detailed(); open_det.has_value()) {
+            live_stops_by_coin.clear();
+            for (const auto& o : *open_det) {
+              if (o.reduce_only && o.is_trigger &&
+                  (o.order_type.find("Stop") != std::string::npos ||
+                   o.order_type.find("stop") != std::string::npos)) {
+                live_stops_by_coin[o.coin] = o;
+              }
+            }
+          }
+          sync_trail_and_account_stops(/*persist_blob=*/true);
+          const auto as = account.snapshot();
+          journal.write_snapshot({now_ns, as.balance, as.unrealized_pnl, as.isolated_margin,
+                                  as.equity, as.high_water_mark, "checkpoint"});
           ++consecutive_clean_reconciles;
           if (ws_connected && sm.state() == app::AppState::Blind &&
               consecutive_clean_reconciles >= 2) {
@@ -698,6 +847,20 @@ int HyperliquidRunner::run() {
         need_reconcile = false;
         auto ch = exec.fetch_clearinghouse_state(account);
         if (ch.has_value()) {
+          if (auto open_det = exec.fetch_open_orders_detailed(); open_det.has_value()) {
+            live_stops_by_coin.clear();
+            for (const auto& o : *open_det) {
+              if (o.reduce_only && o.is_trigger &&
+                  (o.order_type.find("Stop") != std::string::npos ||
+                   o.order_type.find("stop") != std::string::npos)) {
+                live_stops_by_coin[o.coin] = o;
+              }
+            }
+          }
+          sync_trail_and_account_stops(/*persist_blob=*/true);
+          const auto as = account.snapshot();
+          journal.write_snapshot({now_ns, as.balance, as.unrealized_pnl, as.isolated_margin,
+                                  as.equity, as.high_water_mark, "checkpoint"});
           ++consecutive_clean_reconciles;
           if (sm.state() == app::AppState::Blind && consecutive_clean_reconciles >= 2) {
             QUICKTRADE_LOG_INFO("reconcile clean ({}x) -> recovering BLIND -> LIVE",
@@ -728,9 +891,16 @@ int HyperliquidRunner::run() {
   for (auto& [_, strat] : strategies) {
     strat->on_shutdown();
   }
+  {
+    const auto as = account.snapshot();
+    journal.write_snapshot({clock.now_ns(), as.balance, as.unrealized_pnl, as.isolated_margin,
+                            as.equity, as.high_water_mark, "checkpoint"});
+    journal.put_strategy_state("trailing_stops", trail.serialize_json(), clock.now_ns());
+  }
   std::cout << "--- hyperliquid session ended ---\n"
             << "ticks: " << ticks_processed << " | orders_sent: " << intents_sent
             << " | fills: " << fills
+            << " | stops_amended: " << stops_amended
             << " | ws_reconnects: " << ws_reconnects
             << " | final_state: " << app::to_string(sm.state())
             << " | equity=$" << core::format_money_micro(account.equity()) << "\n";

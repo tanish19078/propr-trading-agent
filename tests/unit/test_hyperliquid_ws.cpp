@@ -211,6 +211,36 @@ TEST(HyperliquidWsFeedTest, ParsesMultiAssetListAndFiltersMultipleCoins) {
   EXPECT_EQ(ticks[1].mark_micro, 152'750'000LL);
 }
 
+TEST(HyperliquidWsFeedTest, ParsesOrderUpdatesArrayIntoEventBus) {
+  core::EventBus bus;
+  constexpr core::Nanos kNow = 1'700'000'000LL * 1'000'000'000LL;
+  const std::string msg =
+      R"({"channel":"orderUpdates","data":[{"order":{"coin":"BTC","side":"A","limitPx":"63500.0","sz":"0.01","origSz":"0.01","oid":555001,"timestamp":1700000010000,"reduceOnly":true,"cloid":"0xabc123"},"status":"open","statusTimestamp":1700000010500},{"order":{"coin":"ETH","side":"B","limitPx":"3100.5","sz":"0.0","origSz":"0.2","oid":555002,"timestamp":1700000011000,"reduceOnly":false},"status":"filled","statusTimestamp":1700000011200}]})";
+
+  const auto st = parse_hl_ws_message(msg, "BTC", kNow, bus);
+  EXPECT_EQ(st.order_updates_emitted, 2u);
+
+  std::vector<schemas::v1::OrderUpdateV1> updates;
+  bus.drain([&](core::Event& ev) {
+    if (auto* u = std::get_if<schemas::v1::OrderUpdateV1>(&ev)) updates.push_back(*u);
+  });
+  ASSERT_EQ(updates.size(), 2u);
+  EXPECT_EQ(updates[0].asset_base, "BTC");
+  EXPECT_EQ(updates[0].side, "sell");
+  EXPECT_EQ(updates[0].oid, 555001ULL);
+  EXPECT_EQ(updates[0].cloid, "0xabc123");
+  EXPECT_EQ(updates[0].status, "open");
+  EXPECT_TRUE(updates[0].reduce_only);
+  EXPECT_EQ(updates[0].limit_px_micro, 63'500'000'000LL);
+  EXPECT_EQ(updates[0].at_ns, 1'700'000'010'500LL * 1'000'000LL);
+
+  EXPECT_EQ(updates[1].asset_base, "ETH");
+  EXPECT_EQ(updates[1].side, "buy");
+  EXPECT_EQ(updates[1].status, "filled");
+  EXPECT_EQ(updates[1].orig_qty_nano, 200'000'000LL);
+  EXPECT_EQ(updates[1].remaining_qty_nano, 0LL);
+}
+
 TEST(HyperliquidWsFeedTest, StreamsLifecycleReconnectAndShutdownOverEventBus) {
   MockWsTransport mock_ws;
   {
@@ -279,10 +309,11 @@ TEST(HyperliquidWsFeedTest, StreamsLifecycleReconnectAndShutdownOverEventBus) {
   std::lock_guard<std::mutex> lock(mock_ws.mu);
   ASSERT_GE(mock_ws.connect_urls.size(), 2u);
   EXPECT_EQ(mock_ws.connect_urls[0], kHyperliquidTestnetWsUrl);
-  // Both allMids and userFills subscriptions must have been transmitted.
-  ASSERT_GE(mock_ws.sent_messages.size(), 4u);
+  // allMids, userFills, and orderUpdates subscriptions must have been transmitted.
+  ASSERT_GE(mock_ws.sent_messages.size(), 6u);
   EXPECT_NE(mock_ws.sent_messages[0].find("\"allMids\""), std::string::npos);
   EXPECT_NE(mock_ws.sent_messages[1].find("\"userFills\""), std::string::npos);
+  EXPECT_NE(mock_ws.sent_messages[2].find("\"orderUpdates\""), std::string::npos);
 }
 
 }  // namespace

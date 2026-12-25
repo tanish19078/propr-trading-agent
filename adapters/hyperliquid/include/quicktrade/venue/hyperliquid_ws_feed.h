@@ -32,6 +32,7 @@ struct HyperliquidWsConfig {
 struct WsParseStats {
   std::size_t ticks_emitted{0};
   std::size_t fills_emitted{0};
+  std::size_t order_updates_emitted{0};
   bool is_pong{false};
   bool is_subscription_ack{false};
 };
@@ -80,6 +81,9 @@ class HyperliquidWsFeed {
   std::uint64_t fills_published() const noexcept {
     return fills_published_.load(std::memory_order_relaxed);
   }
+  std::uint64_t order_updates_published() const noexcept {
+    return order_updates_published_.load(std::memory_order_relaxed);
+  }
   std::uint64_t reconnects() const noexcept {
     return reconnects_.load(std::memory_order_relaxed);
   }
@@ -99,6 +103,7 @@ class HyperliquidWsFeed {
   std::atomic<std::uint64_t> messages_received_{0};
   std::atomic<std::uint64_t> ticks_published_{0};
   std::atomic<std::uint64_t> fills_published_{0};
+  std::atomic<std::uint64_t> order_updates_published_{0};
   std::atomic<std::uint64_t> reconnects_{0};
   std::thread worker_;
 };
