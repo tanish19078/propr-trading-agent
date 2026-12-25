@@ -15,8 +15,8 @@ MarketTicks -> Strategy -> RiskEngine -> HMAC-SHA256 OrderCommandV1 -> OrderMana
 ### Core Guarantees (`quicktrade_core`, zero network dependencies)
 - **Fixed-point arithmetic (`int64_t` / `__int128`)**: micro-USDC (`1e-6`) money/prices and nano-base (`1e-9`) quantities with fast 64-bit `core::notional()` and exact `__int128` fallback — zero floating-point drift on PnL, sizing, or equity.
 - **Single equity formula**: `equity = balance + total_unrealized_pnl + isolated_position_margin`.
-- **Survival-first risk core**: `StateMachine` (`STARTING -> RECONCILING -> LIVE <-> BLIND -> FLATTENING -> HALTED`), fee/slippage-aware headroom `SizingPolicy` (`round_trip_cost_bps`), total-exposure `LeverageCap`, single-position-per-asset guard, dual-bucket `RateLimiter` (`normal` vs `reserved`), `KillSwitch`, hardware SHA-NI / key-cached HMAC signing (`sign_in_place`), and batched prepared-statement SQLite WAL `Journal`.
-- **Unified simulator & multi-asset portfolios**: `ExchangeSimulator` and `SimRunner` model multi-asset interleaved portfolios (`--assets BTC,ETH,SOL`) with per-coin strategy instances under shared account equity/headroom/leverage limits, longs & shorts, conservative stop-loss / take-profit brackets, optional monotonic fee-covered breakeven promotion (`breakeven_trigger_r_bps`, default `2.0R`) and trailing stops (`trail_distance_r_bps`), fees, slippage, loss-streak telemetry, and adversarial fault injection (`429`, partial fills, dropped/duplicated/stale snapshots, fill latency).
+- **Survival-first portfolio risk core**: `StateMachine` (`STARTING -> RECONCILING -> LIVE <-> BLIND -> FLATTENING -> HALTED`), equal-dollar `RiskEngine`-owned dynamic sizing (`quantity_nano: 0`) with fee/slippage-aware headroom `SizingPolicy` (`round_trip_cost_bps`) and linear drawdown throttling (`drawdown_throttle_start_bps` -> `drawdown_min_scale_bps`), aggregate mark-to-stop **Portfolio Open Heat** cap (`max_portfolio_open_risk_bps`), concurrent position cap (`max_open_positions`), consecutive-loss cooldown (`loss_streak_trigger` / `loss_streak_cooldown_s`), total-exposure `LeverageCap`, single-position-per-asset guard, dual-bucket `RateLimiter` (`normal` vs `reserved`), `KillSwitch`, zero-heap SHA-NI key-cached HMAC signing (`sign_in_place`), and batched prepared-statement SQLite WAL `Journal`.
+- **Unified perp simulator & walk-forward backtester**: `ExchangeSimulator` and `SimRunner` model multi-asset interleaved portfolios (`--assets BTC,ETH,SOL`), periodic perpetual funding accrual (`funding_rate_ppm` / `funding_interval_s`), conservative stop-loss / take-profit brackets, monotonic fee-covered breakeven promotion (`1.2R`) + monotonic trailing stops (`1.2R`), Welford per-trade Sharpe/Sortino metrics, chronological `K`-fold walk-forward validation (`--walk-forward K`), multi-strategy ranking (`--compare-all`), and adversarial fault injection (`429`, partial fills, dropped/duplicated/stale snapshots, fill latency).
 
 ## Repository Structure
 
@@ -56,7 +56,7 @@ All strategies run over an O(1) prefix-sum mirrored `PriceRing` with exact `__in
 
 ## Benchmarks
 
-Measured with `./build/apps/agent/quicktrade_agent --bench` (Release `-O3 -march=native` + LTO, full RiskEngine + HMAC + SQLite WAL + ExchangeSimulator pipeline; **98/98 CTest passing**):
+Measured with `./build/apps/agent/quicktrade_agent --bench` (Release `-O3 -march=native` + LTO, full RiskEngine + HMAC + SQLite WAL + ExchangeSimulator pipeline; **105/105 CTest passing**):
 
 | Benchmark | Measured |
 |---|---|
@@ -114,8 +114,16 @@ Launch the embedded local web dashboard (zero npm/Node/Python build steps, loopb
 ./build/apps/agent/quicktrade_agent --sim --ticks 3000 --seed 7 --strategy adaptive
 ./build/apps/agent/quicktrade_agent --sim --assets BTC,ETH,SOL --ticks 1200 --seed 7 --strategy adaptive
 
-# Generate deterministic CSV and backtest through the full risk + executor stack
+# Generate deterministic CSV OR fetch real historical candles from Hyperliquid (read-only, no key)
 ./build/apps/backtest/quicktrade_backtest --gen-sample 10000 data/sample_btc.csv
+./build/apps/agent/quicktrade_agent --mainnet --hl-fetch-candles BTC,ETH,SOL 5m 168 data/hl_5m_7d.csv
+
+# Compare & rank all 5 strategies with 4-fold walk-forward OOS validation + perp funding accrual
+./build/apps/backtest/quicktrade_backtest \
+  --compare-all --walk-forward 4 --funding-ppm 13 \
+  --data data/hl_5m_7d.csv
+
+# Single-strategy historical backtest through the full risk + executor stack
 ./build/apps/backtest/quicktrade_backtest \
   --strategy adaptive \
   --params config/strategies/adaptive.yaml \
@@ -135,7 +143,7 @@ Launch the embedded local web dashboard (zero npm/Node/Python build steps, loopb
 `quicktrade_hyperliquid` implements `exec::OrderExecutor` directly against Hyperliquid's L1 Exchange API:
 - **Zero-trust cryptography**: pure C++20 Ethereum Keccak-256 (`0x01` domain pad), deterministic MessagePack serialization matching `hyperliquid-python-sdk` key order, EIP-712 Phantom Agent signing (`chainId=1337`, `source="b"` testnet / `"a"` mainnet), RFC 6979 + EIP-2 low-S secp256k1 signatures, and `OPENSSL_cleanse` key zeroing on destruction.
 - **Persistent HTTP/2 + RFC 6455 TLS WebSocket**: `CurlHttpTransport` reuses TLS/HTTP2 sessions for `/info` & `/exchange`, while `HyperliquidWsFeed` streams real-time `allMids` ticks and live `userFills` directly into `core::EventBus::wait_and_drain()` over `OpenSSL::SSL` (with 25s heartbeats, `isSnapshot` filtering, `tid` deduplication, exponential-backoff reconnect, and instant `LIVE -> BLIND` protection on drop).
-- **Exact wire precision & atomic brackets**: resolves asset IDs and `szDecimals` dynamically from `/info` `meta`, enforces `<= 5` significant figures & `<= 6 - szDecimals` decimals in pure integer math, truncates sizes down to never exceed risk limits, and submits entry + SL + TP atomically via `grouping="normalTpsl"`.
+- **Exact wire precision, atomic brackets & startup orphan sweep**: resolves asset IDs and `szDecimals` dynamically from `/info` `meta`, enforces `<= 5` significant figures & `<= 6 - szDecimals` decimals in pure integer math, truncates sizes down to never exceed risk limits, submits entry + SL + TP atomically via `grouping="normalTpsl"`, detects/sweeps orphan resting orders during `RECONCILING` when flat, and fetches real historical OHLCV candles via read-only `candleSnapshot` (`--hl-fetch-candles`).
 - **Hard mainnet guard**: defaults to **Testnet** (`https://api.hyperliquid-testnet.xyz` / `wss://api.hyperliquid-testnet.xyz/ws`) and refuses **Mainnet** unless BOTH `--mainnet` AND `--i-understand-mainnet` (or `QUICKTRADE_ALLOW_MAINNET=1`) are supplied.
 
 ```bash
@@ -165,6 +173,7 @@ export HYPERLIQUID_PRIVATE_KEY="0x..."
 | `--port N` / `--bind IP` | `8080` / `127.0.0.1` | Listen port and bind address for `--serve` |
 | `--hl-info-check` | `false` | Read-only Hyperliquid REST `/info` (`meta` + `allMids`) smoke check |
 | `--hl-ws-check` | `false` | Read-only Hyperliquid WebSocket `allMids` streaming smoke check |
+| `--hl-fetch-candles COINS INT H OUT` | — | Fetch real historical Hyperliquid OHLCV candles to backtest CSV (no key) |
 | `--ws-seconds N` | `6` | Duration in seconds for `--hl-ws-check` |
 | `--live-hl` | `false` | Run live Hyperliquid Perps session (defaults to Testnet + WebSocket) |
 | `--rest-only` | `false` | Use REST polling instead of WebSocket in `--live-hl` mode |

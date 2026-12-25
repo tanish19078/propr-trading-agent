@@ -82,11 +82,15 @@ any -> HALTED
 - `HALTED`: terminal.
 
 ### 6. Risk controls
-- Fee- and slippage-aware headroom sizing: risk per trade `<= min(2% equity, 25% daily_headroom, 10% overall_headroom)`, dividing risk budget by `|entry - stop| + ceil(entry * round_trip_cost_bps / 10000)` in exact `__int128`.
+- Fee- and slippage-aware headroom sizing: risk per trade `<= min(2% equity, 25% daily_headroom, 10% overall_headroom)`, linearly throttled down via `SizingPolicy::apply_drawdown_throttle` (`drawdown_throttle_start_bps` -> `drawdown_min_scale_bps`), dividing risk budget by `|entry - stop| + (entry * round_trip_cost_bps / 10000)` in exact `__int128`.
+- `IntentV1::quantity_nano == 0` delegates full equal-dollar volatility-normalized sizing to `RiskEngine` across any multi-asset universe (`BTC`, `ETH`, `SOL`, etc.), clamped strictly down to remaining `LeverageCap` notional and `free_margin`.
+- Aggregate **Portfolio Open Heat** (`Position::open_heat_micro()`, `Account::Snapshot::total_open_risk_micro`, `max_portfolio_open_risk_bps`) caps total simultaneous mark-to-stop risk across correlated positions and automatically frees heat once breakeven/trailing stops lock in gains.
+- Concurrent open-position cap (`max_open_positions`) and consecutive-loss cooldown (`loss_streak_trigger` / `loss_streak_cooldown_s`, still permitting emergency flattens).
 - Stop-loss must lie strictly on the loss side of entry (`stop < entry` for longs, `stop > entry` for shorts).
 - Single position per asset by default (`allow_position_stacking = false`).
 - Leverage cap checks total portfolio exposure + new order notional.
-- Monotonic breakeven promotion (`breakeven_trigger_r_bps`, default `20000` = `2.0R`) and optional trailing stop (`trail_distance_r_bps`, default `0`) update only after conservative stop/TP evaluation and never widen stops.
+- Monotonic breakeven promotion (`breakeven_trigger_r_bps`, default `12000` = `1.2R` in `config/runtime.yaml`) and monotonic trailing stop (`trail_distance_r_bps`, default `12000` = `1.2R`) update only after conservative stop/TP evaluation and never widen stops.
+- Perpetual futures funding rate accrual (`funding_rate_ppm` / `funding_interval_s`) in `ExchangeSimulator` computes exact integer funding payments (`+` longs pay shorts).
 - Floating-loss and daily-loss kill switches trip at 70% of headroom consumed.
 - Token bucket reserves dedicated capacity for emergency flattens (`normal` vs `reserved`).
 
