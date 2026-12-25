@@ -263,6 +263,91 @@ core::Result<PublicMarketInfo> HyperliquidExecutor::fetch_public_market_info(
   return info;
 }
 
+core::Result<std::vector<HlCandle>> HyperliquidExecutor::fetch_candles(
+    HttpTransport& http,
+    std::string_view coin,
+    std::string_view interval,
+    std::int64_t start_ms,
+    std::int64_t end_ms,
+    bool mainnet,
+    long timeout_ms,
+    std::string_view base_url_override) {
+  if (coin.empty() || interval.empty() || end_ms <= start_ms) {
+    return core::make_error(core::Error::Code::ParseError,
+                            "fetch_candles requires non-empty coin, interval, and end_ms > start_ms");
+  }
+  const std::string info_url = resolve_base_url(mainnet, base_url_override) + "/info";
+  std::vector<HlCandle> out;
+  std::int64_t cursor = start_ms;
+
+  for (int page = 0; page < 20 && cursor < end_ms; ++page) {
+    nlohmann::json req = {
+        {"type", "candleSnapshot"},
+        {"req",
+         {
+             {"coin", std::string(coin)},
+             {"interval", std::string(interval)},
+             {"startTime", cursor},
+             {"endTime", end_ms},
+         }},
+    };
+    const HttpResponse resp = http.post_json(info_url, req.dump(), timeout_ms);
+    if (!resp.ok()) {
+      return core::make_error(
+          core::Error::Code::NetworkError,
+          "POST /info candleSnapshot failed: " +
+              (resp.error.empty() ? ("HTTP " + std::to_string(resp.status)) : resp.error));
+    }
+
+    nlohmann::json j;
+    try {
+      j = nlohmann::json::parse(resp.body);
+    } catch (const std::exception& e) {
+      return core::make_error(core::Error::Code::ParseError,
+                              std::string("candleSnapshot json parse failed: ") + e.what());
+    }
+    if (!j.is_array()) {
+      return core::make_error(core::Error::Code::ParseError,
+                              "candleSnapshot response is not an array");
+    }
+    if (j.empty()) break;
+
+    std::size_t added = 0;
+    std::int64_t last_close_ms = cursor;
+    for (const auto& row : j) {
+      if (!row.is_object()) continue;
+      if (!row.contains("t") || !row.contains("c")) continue;
+      HlCandle c;
+      c.open_ms = row.value("t", std::int64_t{0});
+      c.close_ms = row.value("T", c.open_ms);
+      c.coin = row.value("s", std::string(coin));
+      c.trades = row.value("n", std::int64_t{0});
+
+      const auto pc = parse_hl_price(row.value("c", std::string{}));
+      if (!pc.has_value() || *pc <= 0) continue;
+      c.close_micro = *pc;
+      const auto po = parse_hl_price(row.value("o", std::string{}));
+      const auto ph = parse_hl_price(row.value("h", std::string{}));
+      const auto pl = parse_hl_price(row.value("l", std::string{}));
+      const auto pv = parse_hl_qty(row.value("v", std::string{}));
+      c.open_micro = po.has_value() ? *po : c.close_micro;
+      c.high_micro = ph.has_value() ? *ph : c.close_micro;
+      c.low_micro = pl.has_value() ? *pl : c.close_micro;
+      c.volume_nano = pv.has_value() ? *pv : 0;
+
+      if (!out.empty() && c.close_ms <= out.back().close_ms) continue;
+      last_close_ms = std::max(last_close_ms, c.close_ms);
+      out.push_back(std::move(c));
+      ++added;
+    }
+
+    if (j.size() < 4900 || added == 0 || last_close_ms <= cursor) break;
+    cursor = last_close_ms + 1;
+  }
+
+  return out;
+}
+
 std::uint64_t HyperliquidExecutor::next_nonce_ms() {
   std::lock_guard<std::mutex> lock(nonce_mu_);
   const auto now = static_cast<std::uint64_t>(std::max<std::int64_t>(1, clock_.now_ms()));

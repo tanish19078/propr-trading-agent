@@ -36,6 +36,14 @@ class HyperliquidRunner {
   // Read-only WebSocket streaming smoke test (wss://.../ws allMids). No private key needed.
   static int run_ws_check(bool mainnet = false, int seconds = 6, std::string_view asset = "BTC");
 
+  // Read-only historical candle fetcher (POST /info candleSnapshot) writing a sorted
+  // single- or multi-asset CSV (`ts_ns,base,mark_price`) directly usable by quicktrade_backtest.
+  static int run_fetch_candles(bool mainnet,
+                               std::string_view assets_csv,
+                               std::string_view interval,
+                               int hours,
+                               const std::string& out_csv);
+
   // Run live/dry-run session. Returns 0 on clean shutdown, non-zero on error or kill-switch trip.
   int run();
 

@@ -54,6 +54,18 @@ struct PublicMarketInfo {
   std::unordered_map<std::string, core::Price> mids;
 };
 
+struct HlCandle {
+  std::int64_t open_ms{0};
+  std::int64_t close_ms{0};
+  std::string coin;
+  core::Price open_micro{0};
+  core::Price high_micro{0};
+  core::Price low_micro{0};
+  core::Price close_micro{0};
+  core::Qty volume_nano{0};
+  std::int64_t trades{0};
+};
+
 // Live Hyperliquid Perps OrderExecutor.
 //
 // Safety invariants:
@@ -75,6 +87,18 @@ class HyperliquidExecutor final : public exec::OrderExecutor {
       HttpTransport& http,
       bool mainnet = false,
       long timeout_ms = 5000,
+      std::string_view base_url_override = {});
+
+  // Read-only /info candleSnapshot query returning exact fixed-point OHLCV candles.
+  // Automatically paginates multi-thousand candle windows cleanly without a private key.
+  static core::Result<std::vector<HlCandle>> fetch_candles(
+      HttpTransport& http,
+      std::string_view coin,
+      std::string_view interval,
+      std::int64_t start_ms,
+      std::int64_t end_ms,
+      bool mainnet = false,
+      long timeout_ms = 10000,
       std::string_view base_url_override = {});
 
   // exec::OrderExecutor interface

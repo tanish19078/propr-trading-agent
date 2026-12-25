@@ -64,6 +64,8 @@ class MockHttpTransport final : public HttpTransport {
   })";
   std::string open_orders_response =
       R"([{"coin":"BTC","oid":123456789,"side":"B","limitPx":"64000","sz":"0.05"}])";
+  std::string candles_response =
+      R"([{"t":1700000000000,"T":1700000299999,"s":"BTC","i":"5m","o":"65000.0","h":"65250.5","l":"64900.25","c":"65123.75","v":"12.345","n":87},{"t":1700000300000,"T":1700000599999,"s":"BTC","i":"5m","o":"65123.75","h":"65300.0","l":"65100.0","c":"65280.5","v":"9.5","n":64}])";
   std::string exchange_order_response =
       R"({"status":"ok","response":{"type":"order","data":{"statuses":[{"filled":{"totalSz":"0.01","avgPx":"65010.0","oid":987654321}}]}}})";
   std::string exchange_cancel_response =
@@ -80,6 +82,7 @@ class MockHttpTransport final : public HttpTransport {
       if (t == "allMids") return {200, mids_response, ""};
       if (t == "clearinghouseState") return {200, clearinghouse_response, ""};
       if (t == "openOrders") return {200, open_orders_response, ""};
+      if (t == "candleSnapshot") return {200, candles_response, ""};
       return {400, R"({"error":"unknown info type"})", ""};
     }
     if (url.ends_with("/exchange")) {
@@ -411,6 +414,35 @@ TEST(HyperliquidExecutorTest, MockHttpOrderFlowPlaceNormalTpslCancelCloseAndDryR
   EXPECT_EQ(dry_rep.status, schemas::v1::ExecutionStatusV1::Accepted);
   EXPECT_EQ(dry_rep.detail, "dry_run");
   EXPECT_EQ(http.exchange_post_count, before_posts);
+}
+
+TEST(HyperliquidExecutorTest, FetchCandlesParsesFixedPointOhlcvAndValidatesRequest) {
+  MockHttpTransport http;
+  auto res = HyperliquidExecutor::fetch_candles(
+      http, "BTC", "5m", 1'700'000'000'000LL, 1'700'000'600'000LL, /*mainnet=*/false);
+  ASSERT_TRUE(res.has_value()) << res.error().message;
+  ASSERT_EQ(res->size(), 2u);
+
+  EXPECT_EQ((*res)[0].coin, "BTC");
+  EXPECT_EQ((*res)[0].open_ms, 1'700'000'000'000LL);
+  EXPECT_EQ((*res)[0].close_ms, 1'700'000'299'999LL);
+  EXPECT_EQ((*res)[0].open_micro, 65'000'000'000LL);
+  EXPECT_EQ((*res)[0].high_micro, 65'250'500'000LL);
+  EXPECT_EQ((*res)[0].low_micro, 64'900'250'000LL);
+  EXPECT_EQ((*res)[0].close_micro, 65'123'750'000LL);
+  EXPECT_EQ((*res)[0].volume_nano, 12'345'000'000LL);
+  EXPECT_EQ((*res)[0].trades, 87);
+  EXPECT_EQ((*res)[1].close_micro, 65'280'500'000LL);
+
+  ASSERT_EQ(http.requests.size(), 1u);
+  const auto req = nlohmann::json::parse(http.requests[0].body);
+  EXPECT_EQ(req["type"], "candleSnapshot");
+  EXPECT_EQ(req["req"]["coin"], "BTC");
+  EXPECT_EQ(req["req"]["interval"], "5m");
+
+  // Invalid time window must fail fast without hitting transport.
+  auto bad = HyperliquidExecutor::fetch_candles(http, "BTC", "5m", 2000, 1000, false);
+  EXPECT_FALSE(bad.has_value());
 }
 
 }  // namespace

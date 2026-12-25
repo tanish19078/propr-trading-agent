@@ -2,9 +2,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <csignal>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <memory>
@@ -167,6 +170,105 @@ int HyperliquidRunner::run_ws_check(bool mainnet, int seconds, std::string_view 
   return (saw_connect && feed.messages_received() > 0) ? 0 : 1;
 }
 
+int HyperliquidRunner::run_fetch_candles(bool mainnet,
+                                         std::string_view assets_csv,
+                                         std::string_view interval,
+                                         int hours,
+                                         const std::string& out_csv) {
+  std::vector<std::string> coins = parse_asset_list(assets_csv);
+  if (coins.empty()) coins.push_back("BTC");
+  if (hours <= 0 || out_csv.empty()) {
+    std::cerr << "ERROR: --hl-fetch-candles requires hours > 0 and non-empty output path\n";
+    return 2;
+  }
+
+  CurlHttpTransport http;
+  core::SystemClock clock;
+  const std::int64_t end_ms = clock.now_ms();
+  const std::int64_t start_ms = end_ms - static_cast<std::int64_t>(hours) * 3600LL * 1000LL;
+
+  struct CsvRow {
+    core::Nanos ts_ns{0};
+    std::string coin;
+    core::Price close_micro{0};
+  };
+  std::vector<CsvRow> rows;
+
+  std::cout << "--- hyperliquid candle fetch ---\n"
+            << "network: " << (mainnet ? "MAINNET" : "TESTNET")
+            << " | interval: " << interval << " | lookback: " << hours << "h\n";
+
+  for (const auto& coin : coins) {
+    auto res = HyperliquidExecutor::fetch_candles(http, coin, interval, start_ms, end_ms, mainnet);
+    if (!res.has_value()) {
+      std::cerr << "ERROR: candleSnapshot failed for " << coin << ": " << res.error().message
+                << "\n";
+      return 1;
+    }
+    std::cout << "  " << std::left << std::setw(5) << coin << " candles=" << res->size();
+    if (!res->empty()) {
+      std::cout << "  first=$" << core::format_price_micro(res->front().close_micro)
+                << "  last=$" << core::format_price_micro(res->back().close_micro);
+    }
+    std::cout << "\n";
+    rows.reserve(rows.size() + res->size());
+    for (const auto& c : *res) {
+      rows.push_back({c.close_ms * 1'000'000LL, coin, c.close_micro});
+    }
+  }
+
+  if (rows.empty()) {
+    std::cerr << "ERROR: zero candles returned\n";
+    return 1;
+  }
+
+  std::sort(rows.begin(), rows.end(), [](const CsvRow& a, const CsvRow& b) {
+    if (a.ts_ns != b.ts_ns) return a.ts_ns < b.ts_ns;
+    return a.coin < b.coin;
+  });
+
+  const auto parent = std::filesystem::path(out_csv).parent_path();
+  if (!parent.empty()) {
+    std::error_code ec;
+    std::filesystem::create_directories(parent, ec);
+  }
+  std::ofstream out(out_csv, std::ios::binary);
+  if (!out.is_open()) {
+    std::cerr << "ERROR: failed to open output CSV: " << out_csv << "\n";
+    return 1;
+  }
+
+  std::string buf;
+  buf.reserve(std::min<std::size_t>(rows.size() * 32 + 32, 1 << 20));
+  buf.append("ts_ns,base,mark_price\n");
+  char num[32];
+  for (const auto& r : rows) {
+    auto [p1, e1] = std::to_chars(num, num + sizeof(num), r.ts_ns);
+    (void)e1;
+    buf.append(num, static_cast<std::size_t>(p1 - num));
+    buf.push_back(',');
+    buf.append(r.coin);
+    buf.push_back(',');
+    auto [p2, e2] = std::to_chars(num, num + sizeof(num), r.close_micro);
+    (void)e2;
+    buf.append(num, static_cast<std::size_t>(p2 - num));
+    buf.push_back('\n');
+    if (buf.size() >= (1 << 19)) {
+      out.write(buf.data(), static_cast<std::streamsize>(buf.size()));
+      buf.clear();
+    }
+  }
+  if (!buf.empty()) {
+    out.write(buf.data(), static_cast<std::streamsize>(buf.size()));
+  }
+  if (!out.good()) {
+    std::cerr << "ERROR: failed while writing " << out_csv << "\n";
+    return 1;
+  }
+  std::cout << "wrote " << rows.size() << " ticks -> " << out_csv << "\n";
+  return 0;
+}
+
 int HyperliquidRunner::run() {
   const bool allow_mainnet = rc_.allow_mainnet || env_truthy("QUICKTRADE_ALLOW_MAINNET");
   if (rc_.mainnet && !allow_mainnet) {
@@ -283,6 +385,25 @@ int HyperliquidRunner::run() {
     return 1;
   }
 
+  // Startup orphan-order reconciliation: if flat on clearinghouse but stale resting orders exist,
+  // record a divergence event in WAL and sweep them before entering LIVE (unless dry-run).
+  if (auto open_orders = exec.fetch_open_orders(); open_orders.has_value()) {
+    if (init_state->open_positions == 0 && !open_orders->empty()) {
+      QUICKTRADE_LOG_WARN("reconcile: {} orphan open order(s) found while account is flat",
+                          open_orders->size());
+      journal.write_event(
+          clock.now_ns(), "reconcile_divergence",
+          R"({"field":"open_orders","orphan_count":)" + std::to_string(open_orders->size()) + "}");
+      if (!rc_.dry_run) {
+        const auto crep = exec.cancel_all();
+        QUICKTRADE_LOG_INFO("reconcile: swept orphan open orders (status={} detail={})",
+                            static_cast<int>(crep.status), crep.detail);
+      }
+    }
+  } else {
+    QUICKTRADE_LOG_WARN("initial openOrders check failed: {}", open_orders.error().message);
+  }
+
   bool dry_run_shadow_equity = false;
   if (account.equity() <= 0 && rc_.dry_run) {
     dry_run_shadow_equity = true;
@@ -308,6 +429,8 @@ int HyperliquidRunner::run() {
       .max_risk_per_trade_bps = cfg_.limits.max_risk_per_trade_bps,
       .max_daily_headroom_use_bps = cfg_.limits.max_daily_headroom_use_bps,
       .max_overall_headroom_use_bps = cfg_.limits.max_overall_headroom_use_bps,
+      .drawdown_throttle_start_bps = cfg_.limits.drawdown_throttle_start_bps,
+      .drawdown_min_scale_bps = cfg_.limits.drawdown_min_scale_bps,
   });
   risk::KillSwitch kill(
       risk::KillSwitch::Tunables{
@@ -322,7 +445,11 @@ int HyperliquidRunner::run() {
   risk::RiskEngine engine(account, rules, sm, kill, rate, lev, sizing, ulid, clock, secret,
                           {.max_slippage_bps = cfg_.limits.slippage_buffer_bps,
                            .command_ttl_ms = 5000,
-                           .round_trip_cost_bps = cfg_.limits.round_trip_cost_bps});
+                           .round_trip_cost_bps = cfg_.limits.round_trip_cost_bps,
+                           .max_open_positions = cfg_.limits.max_open_positions,
+                           .max_portfolio_open_risk_bps = cfg_.limits.max_portfolio_open_risk_bps,
+                           .loss_streak_trigger = cfg_.limits.loss_streak_trigger,
+                           .loss_streak_cooldown_s = cfg_.limits.loss_streak_cooldown_s});
   engine.set_daily_snapshot(account.equity());
 
   exec::OrderManager order_manager(exec, journal, sm, clock, secret);

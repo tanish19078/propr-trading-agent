@@ -43,6 +43,8 @@ void usage() {
       "  --gen-sample TICKS PATH  Generate deterministic synthetic CSV data\n"
       "  --hl-info-check          Read-only Hyperliquid REST /info smoke test (no key required)\n"
       "  --hl-ws-check            Read-only Hyperliquid WebSocket allMids smoke test (no key required)\n"
+      "  --hl-fetch-candles COINS INTERVAL HOURS OUT.csv\n"
+      "                           Fetch real historical OHLCV candles to backtest CSV (no key required)\n"
       "  --ws-seconds N           Duration in seconds for --hl-ws-check (default: 6)\n"
       "  --live-hl                Run live Hyperliquid Perps session (default: testnet + WebSocket)\n"
       "  --rest-only              Use REST polling instead of WebSocket in --live-hl mode\n"
@@ -156,6 +158,9 @@ int main(int argc, char** argv) {
   std::uint64_t sim_seed = 42;
   long long gen_ticks = 0;
   std::string gen_out;
+  bool hl_fetch_candles = false;
+  std::string fetch_coins, fetch_interval, fetch_out;
+  int fetch_hours = 0;
 
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
@@ -206,6 +211,12 @@ int main(int argc, char** argv) {
     } else if (a == "--gen-sample" && i + 2 < argc) {
       gen_ticks = std::stoll(argv[++i]);
       gen_out = argv[++i];
+    } else if (a == "--hl-fetch-candles" && i + 4 < argc) {
+      hl_fetch_candles = true;
+      fetch_coins = argv[++i];
+      fetch_interval = argv[++i];
+      fetch_hours = std::stoi(argv[++i]);
+      fetch_out = argv[++i];
     } else if (a == "--help" || a == "-h") {
       usage();
       return 0;
@@ -224,6 +235,16 @@ int main(int argc, char** argv) {
   if (hl_ws_check) {
 #ifdef QUICKTRADE_HAS_HYPERLIQUID
     return quicktrade::venue::HyperliquidRunner::run_ws_check(mainnet, ws_seconds, asset);
+#else
+    std::cerr << "Hyperliquid support was not compiled in (requires libcurl + OpenSSL).\n";
+    return 2;
+#endif
+  }
+
+  if (hl_fetch_candles) {
+#ifdef QUICKTRADE_HAS_HYPERLIQUID
+    return quicktrade::venue::HyperliquidRunner::run_fetch_candles(
+        mainnet, fetch_coins, fetch_interval, fetch_hours, fetch_out);
 #else
     std::cerr << "Hyperliquid support was not compiled in (requires libcurl + OpenSSL).\n";
     return 2;
