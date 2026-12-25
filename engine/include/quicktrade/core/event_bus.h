@@ -20,7 +20,8 @@ using Event = std::variant<
     schemas::v1::KillSwitchTripV1,
     schemas::v1::ReconcileDivergenceV1,
     schemas::v1::DailyResetV1,
-    schemas::v1::WsStatusV1>;
+    schemas::v1::WsStatusV1,
+    schemas::v1::OrderUpdateV1>;
 
 // Lock-free MPSC bus with optional event-driven wakeup (eliminates polling sleep).
 class EventBus {

@@ -60,6 +60,8 @@ class Account {
                                         core::Price stop_price = -1);
 
   void upsert_position(Position p);
+  void set_position_stop(std::string_view asset_base, core::Price stop_price);
+  void raise_high_water_mark(core::Money hwm);
   void erase_position(const core::PositionId& id);
   void clear_positions();
 

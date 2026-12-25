@@ -59,6 +59,15 @@ class RiskEngine {
 
   // Feed closed-trade outcomes into the loss-streak cooldown guardrail.
   void record_trade_outcome(bool won, core::Nanos at_ns) noexcept;
+  // Restore persisted loss-streak & cooldown timer from WAL on process restart.
+  void restore_loss_streak(int consecutive_losses, core::Nanos last_loss_ns) noexcept {
+    consecutive_losses_ = consecutive_losses > 0 ? consecutive_losses : 0;
+    if (cfg_.loss_streak_trigger > 0 && cfg_.loss_streak_cooldown_s > 0 &&
+        consecutive_losses_ >= cfg_.loss_streak_trigger && last_loss_ns > 0) {
+      cooldown_until_ns_ =
+          last_loss_ns + static_cast<core::Nanos>(cfg_.loss_streak_cooldown_s) * 1'000'000'000LL;
+    }
+  }
   int consecutive_losses() const noexcept { return consecutive_losses_; }
   bool in_cooldown(core::Nanos now_ns) const noexcept {
     return cooldown_until_ns_ > 0 && now_ns < cooldown_until_ns_;

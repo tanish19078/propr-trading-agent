@@ -1,7 +1,9 @@
 #include "quicktrade/persist/journal.h"
 
 #include <SQLiteCpp/SQLiteCpp.h>
+#include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <filesystem>
 #include <stdexcept>
 
@@ -226,6 +228,64 @@ std::optional<Journal::AccountSnapshot> Journal::last_snapshot(const std::string
   s.high_water_mark = q.getColumn(5).getInt64();
   s.reason = q.getColumn(6).getString();
   return s;
+}
+
+void Journal::record_trade_outcome(const TradeOutcome& outcome) {
+  nlohmann::json j = {
+      {"asset_base", outcome.asset_base},
+      {"side", outcome.side},
+      {"realized_pnl_micro", outcome.realized_pnl_micro},
+      {"fee_micro", outcome.fee_micro},
+      {"exit_reason", outcome.exit_reason},
+      {"at_ns", outcome.at_ns},
+  };
+  write_event(outcome.at_ns, "trade_outcome", j.dump());
+}
+
+Journal::RecoveryReport Journal::reconstruct_state(core::Nanos /*now_ns*/) {
+  RecoveryReport rep;
+  rep.unresolved_intents = unresolved_intents();
+  rep.last_daily_reset = last_snapshot("daily_reset");
+  rep.last_checkpoint = last_snapshot("checkpoint");
+
+  {
+    SQLite::Statement q(*db_, "SELECT COALESCE(MAX(high_water_mark_micro), 0) FROM account_snapshots");
+    if (q.executeStep()) {
+      rep.max_hwm_micro = q.getColumn(0).getInt64();
+    }
+  }
+
+  replay_since(0, [&](const ReplayEvent& ev) {
+    if (ev.kind == "kill_switch_trip") {
+      ++rep.kill_switch_trips;
+    } else if (ev.kind == "reconcile_divergence") {
+      ++rep.reconcile_divergences;
+    } else if (ev.kind == "trade_outcome") {
+      try {
+        const auto j = nlohmann::json::parse(ev.payload);
+        const core::Money rpnl = j.value("realized_pnl_micro", core::Money{0});
+        const core::Money fee = j.value("fee_micro", core::Money{0});
+        const core::Nanos ts = j.value("at_ns", ev.at_ns);
+        ++rep.total_trades;
+        rep.total_realized_pnl_micro += rpnl;
+        rep.total_fees_micro += fee;
+        if (rpnl > 0) {
+          ++rep.wins;
+          rep.consecutive_losses = 0;
+        } else if (rpnl < 0) {
+          ++rep.losses;
+          ++rep.consecutive_losses;
+          rep.last_loss_ns = ts;
+        }
+      } catch (const std::exception&) {
+      }
+    }
+  });
+
+  if (auto ts_blob = get_strategy_state("trailing_stops"); ts_blob.has_value() && !ts_blob->empty()) {
+    rep.has_trailing_stop_state = true;
+  }
+  return rep;
 }
 
 std::vector<Journal::ReplayEvent> Journal::tail(std::size_t n) {

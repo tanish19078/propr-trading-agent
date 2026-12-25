@@ -215,6 +215,7 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
   rules.drawdown_type = "static";
 
   persist::Journal journal(rc_.journal_path.empty() ? ":memory:" : rc_.journal_path);
+  const bool persist_audit = !rc_.journal_path.empty() && rc_.journal_path != ":memory:";
   journal.begin_batch();
   account::Account account(/*thread_safe=*/false);
 
@@ -352,6 +353,14 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
                 }
                 if (e.quantity_nano == 0 && e.realized_pnl_micro != 0) {
                   engine.record_trade_outcome(e.realized_pnl_micro > 0, e.at_ns);
+                  if (persist_audit) {
+                    const char* reason =
+                        (e.status == schemas::v1::PositionStatusV1::StopLossHit)     ? "sl_hit"
+                        : (e.status == schemas::v1::PositionStatusV1::TakeProfitHit) ? "tp_hit"
+                                                                                     : "closed";
+                    journal.record_trade_outcome(
+                        {e.asset_base, e.position_side, e.realized_pnl_micro, 0, reason, e.at_ns});
+                  }
                   const double x =
                       static_cast<double>(e.realized_pnl_micro) / core::kMicroPerUnit;
                   ++trade_stat_n;
@@ -436,12 +445,17 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
   if (rc_.close_at_end && !ticks.empty()) {
     simulator.close_all_at_mark();
   }
+  const auto end_snap = account.snapshot();
+  if (persist_audit && !ticks.empty()) {
+    journal.write_snapshot({ticks.back().at_ns, end_snap.balance, end_snap.unrealized_pnl,
+                            end_snap.isolated_margin, end_snap.equity, end_snap.high_water_mark,
+                            "checkpoint"});
+  }
   journal.commit_batch();
   for (auto& [_, strat] : strategies) {
     strat->on_shutdown();
   }
 
-  const auto end_snap = account.snapshot();
   sum.fills = simulator.fills_emitted();
   sum.rejections = simulator.rejections_emitted();
   sum.closes = simulator.closes_emitted();

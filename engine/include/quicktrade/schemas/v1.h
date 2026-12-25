@@ -231,6 +231,20 @@ struct WsStatusV1 {
   core::Nanos at_ns{0};
 };
 
+struct OrderUpdateV1 {
+  int v{kVersion};
+  std::string asset_base;
+  std::string side;       // "buy" | "sell"
+  std::uint64_t oid{0};
+  std::string cloid;
+  std::string status;     // "open" | "filled" | "canceled" | "triggered" | "rejected" | ...
+  core::Price limit_px_micro{0};
+  core::Qty orig_qty_nano{0};
+  core::Qty remaining_qty_nano{0};
+  bool reduce_only{false};
+  core::Nanos at_ns{0};
+};
+
 namespace detail {
 template <typename T>
 void jget(const nlohmann::json& j, const char* key, T& target, T def = T{}) {
@@ -409,6 +423,21 @@ inline void to_json(nlohmann::json& j, const WsStatusV1& x) {
 inline void from_json(const nlohmann::json& j, WsStatusV1& x) {
   QUICKTRADE_GD("v", v, kVersion); QUICKTRADE_G("ws_name", ws_name);
   QUICKTRADE_G("connected", connected); QUICKTRADE_G("at_ns", at_ns);
+}
+
+inline void to_json(nlohmann::json& j, const OrderUpdateV1& x) {
+  j = {{"v", x.v}, {"asset_base", x.asset_base}, {"side", x.side}, {"oid", x.oid},
+       {"cloid", x.cloid}, {"status", x.status}, {"limit_px", x.limit_px_micro},
+       {"orig_qty_nano", x.orig_qty_nano}, {"remaining_qty_nano", x.remaining_qty_nano},
+       {"reduce_only", x.reduce_only}, {"at_ns", x.at_ns}};
+}
+inline void from_json(const nlohmann::json& j, OrderUpdateV1& x) {
+  QUICKTRADE_GD("v", v, kVersion); QUICKTRADE_G("asset_base", asset_base);
+  QUICKTRADE_G("side", side); QUICKTRADE_G("oid", oid); QUICKTRADE_G("cloid", cloid);
+  QUICKTRADE_G("status", status); QUICKTRADE_G("limit_px", limit_px_micro);
+  QUICKTRADE_G("orig_qty_nano", orig_qty_nano);
+  QUICKTRADE_G("remaining_qty_nano", remaining_qty_nano);
+  QUICKTRADE_G("reduce_only", reduce_only); QUICKTRADE_G("at_ns", at_ns);
 }
 
 #undef QUICKTRADE_G

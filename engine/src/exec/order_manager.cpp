@@ -1,6 +1,7 @@
 #include "quicktrade/exec/order_manager.h"
 
 #include <fmt/format.h>
+#include <nlohmann/json.hpp>
 
 #include "quicktrade/schemas/sign.h"
 
@@ -132,11 +133,39 @@ ExecutionReportV1 OrderManager::flatten_all(const account::Account& account) {
   return cancel;
 }
 
-void OrderManager::retry_unresolved() {
+OrderManager::ReconcileSummary OrderManager::reconcile_unresolved(
+    const std::unordered_set<std::string>& live_ids) {
+  ReconcileSummary sum;
   const core::Nanos now = clock_.now_ns();
   for (const auto& r : journal_.unresolved_intents()) {
-    journal_.update_intent_status(r.intent_uuid, "abandoned_on_boot", now);
+    bool matched = live_ids.contains(r.intent_uuid) || live_ids.contains(r.order_group_id);
+    if (!matched && !live_ids.empty() && !r.intent_ids_json.empty()) {
+      try {
+        const auto j = nlohmann::json::parse(r.intent_ids_json);
+        if (j.is_object()) {
+          for (auto it = j.begin(); it != j.end(); ++it) {
+            if (it->is_string() && live_ids.contains(it->get<std::string>())) {
+              matched = true;
+              break;
+            }
+          }
+        }
+      } catch (const std::exception&) {
+      }
+    }
+    if (matched) {
+      journal_.update_intent_status(r.intent_uuid, "reconciled_live", now);
+      ++sum.reconciled_live;
+    } else {
+      journal_.update_intent_status(r.intent_uuid, "abandoned_on_boot", now);
+      ++sum.abandoned;
+    }
   }
+  return sum;
+}
+
+void OrderManager::retry_unresolved() {
+  (void)reconcile_unresolved({});
 }
 
 }  // namespace quicktrade::exec

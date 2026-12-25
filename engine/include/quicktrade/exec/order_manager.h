@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cstddef>
 #include <string>
+#include <unordered_set>
 
 #include "quicktrade/account/account.h"
 #include "quicktrade/app/state_machine.h"
@@ -34,8 +36,17 @@ class OrderManager {
   // Used by the kill-switch path; safe to call from any state >= LIVE.
   schemas::v1::ExecutionReportV1 flatten_all(const account::Account& account);
 
-  // After process restart: walk the journal and mark any "issued"-but-unresolved
-  // commands as "recovered". The next reconcile pass will reflect the real state.
+  struct ReconcileSummary {
+    std::size_t reconciled_live{0};
+    std::size_t abandoned{0};
+  };
+
+  // After process restart: cross-check unresolved WAL intents against live venue IDs
+  // (intent IDs or cloids). Matched orders are marked "reconciled_live"; stale ones
+  // are marked "abandoned_on_boot".
+  ReconcileSummary reconcile_unresolved(const std::unordered_set<std::string>& live_ids);
+
+  // Backwards-compatible convenience helper when no live open-order IDs are present.
   void retry_unresolved();
 
  private:

@@ -58,6 +58,20 @@ void Account::upsert_position(Position p) {
   }
 }
 
+void Account::set_position_stop(std::string_view asset_base, core::Price stop_price) {
+  Guard g(mu_, thread_safe_);
+  for (auto& [_, p] : positions_by_id_) {
+    if (!p.is_flat() && p.asset.base == asset_base) {
+      p.stop_price = stop_price;
+    }
+  }
+}
+
+void Account::raise_high_water_mark(core::Money hwm) {
+  Guard g(mu_, thread_safe_);
+  if (hwm > high_water_mark_) high_water_mark_ = hwm;
+}
+
 void Account::erase_position(const core::PositionId& id) {
   Guard g(mu_, thread_safe_);
   positions_by_id_.erase(id.value);

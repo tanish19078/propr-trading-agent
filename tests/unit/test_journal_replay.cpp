@@ -3,8 +3,14 @@
 #include <cstdio>
 #include <filesystem>
 #include <string>
+#include <unordered_set>
 
+#include "fakes/fake_clock.h"
+#include "quicktrade/app/state_machine.h"
+#include "quicktrade/exec/order_executor.h"
+#include "quicktrade/exec/order_manager.h"
 #include "quicktrade/persist/journal.h"
+#include "quicktrade/risk/trailing_stop.h"
 
 namespace fs = std::filesystem;
 using quicktrade::persist::Journal;
@@ -83,4 +89,88 @@ TEST(JournalTest, SnapshotRoundtrip) {
     EXPECT_EQ(last->high_water_mark, 1100);
   }
   std::error_code ec; fs::remove(path, ec);
+}
+
+TEST(JournalTest, CrashRecoveryReconstructsHwmDailyBaselineLossStreakTrailingStopsAndIntents) {
+  const std::string path = tmp_db();
+  constexpr quicktrade::core::Nanos kDay0 = 20'000LL * 86'400LL * 1'000'000'000LL;
+  constexpr quicktrade::core::Nanos kBootNs = kDay0 + 3600LL * 1'000'000'000LL;
+
+  // Session 1: write daily reset, higher HWM checkpoint, trade history, trailing stops, and 2 unresolved intents.
+  {
+    Journal j(path);
+    j.write_snapshot({kDay0 + 60'000'000'000LL, 5'000'000'000LL, 0, 0,
+                      5'000'000'000LL, 5'000'000'000LL, "daily_reset"});
+    j.write_snapshot({kDay0 + 1800LL * 1'000'000'000LL, 5'120'000'000LL, 0, 0,
+                      5'120'000'000LL, 5'180'000'000LL, "checkpoint"});
+
+    j.record_trade_outcome({"BTC", "long", 45'000'000LL, 1'000'000LL, "tp_hit",
+                            kDay0 + 600LL * 1'000'000'000LL});
+    j.record_trade_outcome({"ETH", "long", -20'000'000LL, 800'000LL, "sl_hit",
+                            kDay0 + 1200LL * 1'000'000'000LL});
+    j.record_trade_outcome({"SOL", "short", -15'000'000LL, 700'000LL, "sl_hit",
+                            kDay0 + 2400LL * 1'000'000'000LL});
+
+    quicktrade::risk::TrailingStopTracker tr;
+    tr.register_position("BTC", quicktrade::core::PositionSide::Long, 10'000'000LL,
+                         60'000'000'000LL, 59'000'000'000LL, 77777ULL, "0xdeadbeef");
+    (void)tr.evaluate_mark("BTC", 61'500'000'000LL);
+    tr.confirm_stop_amended("BTC", 60'156'000'000LL, 77778ULL);
+    j.put_strategy_state("trailing_stops", tr.serialize_json(), kDay0 + 3000LL * 1'000'000'000LL);
+
+    j.write_intent({"cmd_live", "grp1", R"({"entry":"e1","stop":"0xcloid_live"})",
+                    "issued", kDay0 + 3100LL * 1'000'000'000LL, std::nullopt});
+    j.write_intent({"cmd_stale", "grp2", R"({"entry":"e2","stop":"0xcloid_gone"})",
+                    "issued", kDay0 + 3200LL * 1'000'000'000LL, std::nullopt});
+  }
+
+  // Session 2 (post-crash restart): reopen WAL and verify full reconstruction + intent reconciliation.
+  {
+    Journal j(path);
+    const auto rec = j.reconstruct_state(kBootNs);
+    EXPECT_EQ(rec.max_hwm_micro, 5'180'000'000LL);
+    EXPECT_TRUE(rec.daily_reset_matches_utc_day(kBootNs));
+    ASSERT_TRUE(rec.last_daily_reset.has_value());
+    EXPECT_EQ(rec.last_daily_reset->equity, 5'000'000'000LL);
+    EXPECT_EQ(rec.total_trades, 3);
+    EXPECT_EQ(rec.wins, 1);
+    EXPECT_EQ(rec.losses, 2);
+    EXPECT_EQ(rec.consecutive_losses, 2);
+    EXPECT_EQ(rec.last_loss_ns, kDay0 + 2400LL * 1'000'000'000LL);
+    EXPECT_EQ(rec.total_realized_pnl_micro, 10'000'000LL);
+    EXPECT_EQ(rec.total_fees_micro, 2'500'000LL);
+    EXPECT_TRUE(rec.has_trailing_stop_state);
+    EXPECT_EQ(rec.unresolved_intents.size(), 2u);
+
+    auto blob = j.get_strategy_state("trailing_stops");
+    ASSERT_TRUE(blob.has_value());
+    quicktrade::risk::TrailingStopTracker restored;
+    ASSERT_TRUE(restored.deserialize_json(*blob));
+    auto btc = restored.get("BTC");
+    ASSERT_TRUE(btc.has_value());
+    EXPECT_EQ(btc->current_stop_micro, 60'156'000'000LL);
+    EXPECT_EQ(btc->best_mark_micro, 61'500'000'000LL);
+    EXPECT_TRUE(btc->breakeven_armed);
+    EXPECT_EQ(btc->sl_oid, 77778ULL);
+
+    struct NoopExec final : public quicktrade::exec::OrderExecutor {
+      quicktrade::schemas::v1::ExecutionReportV1 place(
+          const quicktrade::schemas::v1::OrderCommandV1&) override { return {}; }
+      quicktrade::schemas::v1::ExecutionReportV1 cancel_all() override { return {}; }
+      quicktrade::schemas::v1::ExecutionReportV1 close(
+          const std::string&, const std::string&, quicktrade::core::Qty) override { return {}; }
+    } noop_exec;
+    quicktrade::app::StateMachine sm;
+    quicktrade::test_support::FakeClock clock{kBootNs};
+    quicktrade::exec::OrderManager om(noop_exec, j, sm, clock, "sec");
+
+    const auto sum = om.reconcile_unresolved({"0xcloid_live"});
+    EXPECT_EQ(sum.reconciled_live, 1u);
+    EXPECT_EQ(sum.abandoned, 1u);
+    EXPECT_TRUE(j.unresolved_intents().empty());
+  }
+  std::error_code ec;
+  fs::remove(path, ec);
+  fs::remove(path + "-wal", ec);
+  fs::remove(path + "-shm", ec);
 }

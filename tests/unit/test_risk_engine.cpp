@@ -10,6 +10,7 @@
 #include "quicktrade/risk/rate_limiter.h"
 #include "quicktrade/risk/risk_engine.h"
 #include "quicktrade/risk/sizing_policy.h"
+#include "quicktrade/risk/trailing_stop.h"
 #include "quicktrade/schemas/sign.h"
 #include "quicktrade/schemas/v1.h"
 
@@ -273,4 +274,60 @@ TEST(RiskEngineTest, EnforcesPortfolioOpenHeatCapAndFreesHeatAtBreakeven) {
   EXPECT_EQ(d_ok.outcome, schemas::v1::RiskOutcomeV1::Approve);
   ASSERT_TRUE(d_ok.command.has_value());
   EXPECT_GT(d_ok.command->quantity_nano, 0);
+}
+
+TEST(RiskEngineTest, TrailingStopTrackerPromotesBreakevenTrailsMonotonicallyAndRestoresCooldown) {
+  risk::TrailingStopTracker tr({
+      .breakeven_trigger_r_bps = 12000,  // 1.2R
+      .trail_distance_r_bps = 12000,     // 1.2R
+      .round_trip_cost_bps = 26,
+      .min_amend_bps = 10,
+  });
+
+  // Long entry @ $60,000, initial stop @ $59,000 (1R = $1,000).
+  tr.register_position("BTC", core::PositionSide::Long, 10'000'000LL,
+                       60'000LL * core::kMicroPerUnit, 59'000LL * core::kMicroPerUnit, 101ULL);
+
+  // Move to +1.0R ($61,000): below 1.2R trigger -> no amendment yet.
+  EXPECT_FALSE(tr.evaluate_mark("BTC", 61'000LL * core::kMicroPerUnit).has_value());
+
+  // Move to +1.25R ($61,250): crosses 1.2R -> promotes stop to fee-covered breakeven ($60,156).
+  auto be = tr.evaluate_mark("BTC", 61'250LL * core::kMicroPerUnit);
+  ASSERT_TRUE(be.has_value());
+  EXPECT_EQ(*be, 60'156LL * core::kMicroPerUnit);
+  tr.confirm_stop_amended("BTC", *be, 102ULL);
+
+  // Move to +2.5R ($62,500): 1.2R trail behind $62,500 -> $61,300!
+  auto trail1 = tr.evaluate_mark("BTC", 62'500LL * core::kMicroPerUnit);
+  ASSERT_TRUE(trail1.has_value());
+  EXPECT_EQ(*trail1, 61'300LL * core::kMicroPerUnit);
+  tr.confirm_stop_amended("BTC", *trail1, 103ULL);
+
+  // Pullback to $61,800: MUST NEVER widen stop.
+  EXPECT_FALSE(tr.evaluate_mark("BTC", 61'800LL * core::kMicroPerUnit).has_value());
+
+  // Tiny $10 uptick past $62,500 (< 10 bps min_amend_bps): suppressed to save venue rate limit.
+  EXPECT_FALSE(tr.evaluate_mark("BTC", 62'510LL * core::kMicroPerUnit).has_value());
+
+  // Serialize -> deserialize roundtrip preserves exact state.
+  const auto blob = tr.serialize_json();
+  risk::TrailingStopTracker restored;
+  ASSERT_TRUE(restored.deserialize_json(blob));
+  auto st = restored.get("BTC");
+  ASSERT_TRUE(st.has_value());
+  EXPECT_EQ(st->current_stop_micro, 61'300LL * core::kMicroPerUnit);
+  EXPECT_EQ(st->sl_oid, 103ULL);
+  EXPECT_TRUE(st->breakeven_armed);
+
+  // RiskEngine::restore_loss_streak enforces cooldown immediately after crash restart.
+  Fixture s;
+  risk::RiskEngine eng(s.account, s.rules, s.sm, s.kill, s.rate, s.lev, s.sizing, s.ulid,
+                       s.clock, s.secret,
+                       {.loss_streak_trigger = 3, .loss_streak_cooldown_s = 1800});
+  eng.set_daily_snapshot(core::usdc(10000));
+  eng.restore_loss_streak(3, 100LL * 1'000'000'000LL);
+  s.clock.set(200LL * 1'000'000'000LL);
+  auto d = eng.evaluate(reasonable_long());
+  EXPECT_EQ(d.outcome, schemas::v1::RiskOutcomeV1::Reject);
+  EXPECT_EQ(d.reason, schemas::v1::RiskReasonV1::CooldownActive);
 }

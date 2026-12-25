@@ -7,8 +7,11 @@
 #include "quicktrade/app/sim_runner.h"
 #include "quicktrade/config/config.h"
 #include "quicktrade/core/clock.h"
+#include "quicktrade/core/decimal.h"
 #include "quicktrade/core/ulid.h"
 #include "quicktrade/log/logger.h"
+#include "quicktrade/persist/journal.h"
+#include "quicktrade/risk/trailing_stop.h"
 #include "quicktrade/schemas/sign.h"
 #include "quicktrade/strategy/market_snapshot.h"
 #ifdef QUICKTRADE_HAS_HYPERLIQUID
@@ -40,6 +43,7 @@ void usage() {
       "  --strategy NAME          Built-in strategy (adaptive, range_mr, momentum, donchian, ma_cross)\n"
       "  --params PATH            Strategy YAML params override\n"
       "  --journal PATH           SQLite journal path (default: :memory:)\n"
+      "  --journal-report PATH    Inspect SQLite WAL journal recovery state & trade audit JSON\n"
       "  --gen-sample TICKS PATH  Generate deterministic synthetic CSV data\n"
       "  --hl-info-check          Read-only Hyperliquid REST /info smoke test (no key required)\n"
       "  --hl-ws-check            Read-only Hyperliquid WebSocket allMids smoke test (no key required)\n"
@@ -139,6 +143,7 @@ int main(int argc, char** argv) {
   std::string config_path = "config/runtime.yaml";
   std::string strategy_override, params_override;
   std::string journal_path;
+  std::string journal_report_path;
   bool bench = false;
   bool serve = false;
   bool live_hl = false;
@@ -208,6 +213,8 @@ int main(int argc, char** argv) {
       params_override = argv[++i];
     } else if (a == "--journal" && i + 1 < argc) {
       journal_path = argv[++i];
+    } else if (a == "--journal-report" && i + 1 < argc) {
+      journal_report_path = argv[++i];
     } else if (a == "--gen-sample" && i + 2 < argc) {
       gen_ticks = std::stoll(argv[++i]);
       gen_out = argv[++i];
@@ -220,6 +227,56 @@ int main(int argc, char** argv) {
     } else if (a == "--help" || a == "-h") {
       usage();
       return 0;
+    }
+  }
+
+  if (!journal_report_path.empty()) {
+    try {
+      quicktrade::core::SystemClock wall;
+      const auto now_ns = wall.now_ns();
+      quicktrade::persist::Journal journal(journal_report_path);
+      const auto rec = journal.reconstruct_state(now_ns);
+      quicktrade::risk::TrailingStopTracker trail;
+      if (auto blob = journal.get_strategy_state("trailing_stops"); blob.has_value()) {
+        (void)trail.deserialize_json(*blob);
+      }
+      nlohmann::json tracked = nlohmann::json::array();
+      for (const auto& [_, st] : trail.all()) {
+        tracked.push_back({
+            {"asset", st.asset_base},
+            {"side", st.side == quicktrade::core::PositionSide::Long ? "long" : "short"},
+            {"qty", quicktrade::core::format_qty_nano(st.quantity_nano)},
+            {"entry_usd", quicktrade::core::format_price_micro(st.entry_price_micro)},
+            {"stop_usd", quicktrade::core::format_price_micro(st.current_stop_micro)},
+            {"best_mark_usd", quicktrade::core::format_price_micro(st.best_mark_micro)},
+            {"breakeven_armed", st.breakeven_armed},
+            {"sl_oid", st.sl_oid},
+        });
+      }
+      nlohmann::json out = {
+          {"journal_path", journal_report_path},
+          {"max_hwm_usd", quicktrade::core::format_money_micro(rec.max_hwm_micro)},
+          {"daily_reset_today", rec.daily_reset_matches_utc_day(now_ns)},
+          {"last_daily_reset_usd",
+           rec.last_daily_reset.has_value()
+               ? quicktrade::core::format_money_micro(rec.last_daily_reset->equity)
+               : "none"},
+          {"unresolved_intents", rec.unresolved_intents.size()},
+          {"total_trades", rec.total_trades},
+          {"wins", rec.wins},
+          {"losses", rec.losses},
+          {"consecutive_losses", rec.consecutive_losses},
+          {"realized_pnl_usd", quicktrade::core::format_money_micro(rec.total_realized_pnl_micro)},
+          {"fees_usd", quicktrade::core::format_money_micro(rec.total_fees_micro)},
+          {"kill_switch_trips", rec.kill_switch_trips},
+          {"reconcile_divergences", rec.reconcile_divergences},
+          {"tracked_trailing_stops", std::move(tracked)},
+      };
+      std::cout << out.dump(2) << "\n";
+      return 0;
+    } catch (const std::exception& e) {
+      std::cerr << "journal report failed: " << e.what() << "\n";
+      return 1;
     }
   }
 

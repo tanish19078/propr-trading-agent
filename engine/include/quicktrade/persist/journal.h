@@ -69,6 +69,41 @@ class Journal {
   void write_snapshot(const AccountSnapshot& s);
   std::optional<AccountSnapshot> last_snapshot(const std::string& reason);
 
+  struct TradeOutcome {
+    std::string asset_base;
+    std::string side;
+    core::Money realized_pnl_micro{0};
+    core::Money fee_micro{0};
+    std::string exit_reason;
+    core::Nanos at_ns{0};
+  };
+  void record_trade_outcome(const TradeOutcome& outcome);
+
+  // Full crash-recovery and trade-history audit reconstructed directly from SQLite WAL.
+  struct RecoveryReport {
+    core::Money max_hwm_micro{0};
+    std::optional<AccountSnapshot> last_daily_reset;
+    std::optional<AccountSnapshot> last_checkpoint;
+    std::vector<IntentRecord> unresolved_intents;
+    int total_trades{0};
+    int wins{0};
+    int losses{0};
+    int consecutive_losses{0};
+    core::Nanos last_loss_ns{0};
+    core::Money total_realized_pnl_micro{0};
+    core::Money total_fees_micro{0};
+    int kill_switch_trips{0};
+    int reconcile_divergences{0};
+    bool has_trailing_stop_state{false};
+
+    bool daily_reset_matches_utc_day(core::Nanos now_ns) const noexcept {
+      constexpr core::Nanos kNsPerDay = 86'400LL * 1'000'000'000LL;
+      return last_daily_reset.has_value() && last_daily_reset->at_ns > 0 && now_ns > 0 &&
+             (last_daily_reset->at_ns / kNsPerDay) == (now_ns / kNsPerDay);
+    }
+  };
+  RecoveryReport reconstruct_state(core::Nanos now_ns);
+
   struct ReplayEvent {
     std::int64_t id{0};
     core::Nanos at_ns{0};
