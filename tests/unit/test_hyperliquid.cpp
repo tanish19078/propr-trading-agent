@@ -1,7 +1,9 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
+#include <atomic>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "fakes/fake_clock.h"
@@ -544,6 +546,36 @@ TEST(HyperliquidExecutorTest, CloseUsesLiveWsUpdatedMidAndRefreshesStaleMark) {
   const auto posted2 = nlohmann::json::parse(http.requests.back().body);
   // Fresh allMids mock returns 65000; 65000 * 0.97 = 63050.
   EXPECT_EQ(posted2["action"]["orders"][0]["p"], "63050");
+}
+
+TEST(HyperliquidCryptoTest, ConcurrentMultiThreadedSigningIsDeterministicAndThreadSafe) {
+  auto signer = HyperliquidSigner::from_hex_key(kTestPrivKey);
+  ASSERT_TRUE(signer.has_value());
+  const Bytes32 digest = keccak256("concurrent-secp256k1-vector");
+  const auto ref = signer->sign_digest(digest);
+  ASSERT_TRUE(ref.has_value());
+  ASSERT_TRUE(HyperliquidSigner::verify_digest(digest, *ref, kTestAddress));
+
+  std::atomic<int> failures{0};
+  std::vector<std::thread> workers;
+  for (int t = 0; t < 4; ++t) {
+    workers.emplace_back([&, t]() {
+      for (int i = 0; i < 40; ++i) {
+        const auto sig = signer->sign_digest(digest);
+        if (!sig.has_value() || sig->r != ref->r || sig->s != ref->s || sig->v != ref->v ||
+            !HyperliquidSigner::verify_digest(digest, *sig, kTestAddress)) {
+          failures.fetch_add(1, std::memory_order_relaxed);
+        }
+        const Bytes32 unique_d = keccak256("thread-" + std::to_string(t) + "-" + std::to_string(i));
+        const auto usig = signer->sign_digest(unique_d);
+        if (!usig.has_value() || !HyperliquidSigner::verify_digest(unique_d, *usig, kTestAddress)) {
+          failures.fetch_add(1, std::memory_order_relaxed);
+        }
+      }
+    });
+  }
+  for (auto& w : workers) w.join();
+  EXPECT_EQ(failures.load(), 0);
 }
 
 }  // namespace

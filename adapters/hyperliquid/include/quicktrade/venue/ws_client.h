@@ -90,7 +90,6 @@ class TlsWsTransport final : public WsTransport {
 
   std::atomic<bool> connected_{false};
   std::intptr_t sock_{-1};
-  void* ssl_ctx_{nullptr};  // SSL_CTX*
   void* ssl_{nullptr};      // SSL*
   std::vector<std::uint8_t> rx_buf_;
   std::size_t rx_head_{0};

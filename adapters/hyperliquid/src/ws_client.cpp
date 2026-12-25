@@ -365,6 +365,29 @@ core::Result<std::optional<WsFrame>> ws_decode_frame(std::vector<std::uint8_t>& 
   return res;
 }
 
+// Process-wide immutable TLS client context (loaded once; avoids re-enumerating
+// the Windows ROOT CA store on every WebSocket reconnect).
+SSL_CTX* shared_tls_client_ctx() {
+  struct Holder {
+    SSL_CTX* ctx{nullptr};
+    Holder() {
+      ctx = SSL_CTX_new(TLS_client_method());
+      if (!ctx) return;
+      SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
+      SSL_CTX_set_default_verify_paths(ctx);
+#ifdef _WIN32
+      load_windows_root_certs(ctx);
+#endif
+      SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, nullptr);
+    }
+    ~Holder() {
+      if (ctx) SSL_CTX_free(ctx);
+    }
+  };
+  static Holder holder;
+  return holder.ctx;
+}
+
 // --- TlsWsTransport ----------------------------------------------------------
 
 TlsWsTransport::TlsWsTransport() { ensure_winsock_init(); }
@@ -378,10 +401,6 @@ void TlsWsTransport::cleanup_() {
     SSL_shutdown(s);
     SSL_free(s);
     ssl_ = nullptr;
-  }
-  if (ssl_ctx_) {
-    SSL_CTX_free(static_cast<SSL_CTX*>(ssl_ctx_));
-    ssl_ctx_ = nullptr;
   }
   if (sock_ != -1) {
     close_native_socket(static_cast<NativeSocket>(sock_));
@@ -461,18 +480,11 @@ core::Result<bool> TlsWsTransport::connect(std::string_view url_sv, int connect_
   sock_ = static_cast<std::intptr_t>(s);
 
   if (parsed->tls) {
-    SSL_CTX* ctx = SSL_CTX_new(TLS_client_method());
+    SSL_CTX* ctx = shared_tls_client_ctx();
     if (!ctx) {
       cleanup_();
       return core::make_error(core::Error::Code::NetworkError, "SSL_CTX_new failed");
     }
-    ssl_ctx_ = ctx;
-    SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
-    SSL_CTX_set_default_verify_paths(ctx);
-#ifdef _WIN32
-    load_windows_root_certs(ctx);
-#endif
-    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, nullptr);
 
     SSL* ssl = SSL_new(ctx);
     if (!ssl) {
