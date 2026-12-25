@@ -248,6 +248,12 @@ TEST(ControlServerTest, ConcurrentRequestsDoNotBlockEmergencyKill) {
 
   std::string slow_resp;
   std::thread slow_client([&] { slow_resp = raw_tcp_get(port, "/api/slow"); });
+  struct JoinGuard {
+    std::thread& t;
+    ~JoinGuard() {
+      if (t.joinable()) t.join();
+    }
+  } join_guard{slow_client};
 
   const auto wait_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
   while (!slow_entered.load(std::memory_order_acquire) &&

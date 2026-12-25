@@ -519,7 +519,7 @@ SimRunner::WalkForwardSummary SimRunner::run_walk_forward(
       ticks.size() >= 10'000 && k >= 2;
 
   std::vector<Summary> fold_results(static_cast<std::size_t>(k));
-  std::vector<bool> fold_oks(static_cast<std::size_t>(k), false);
+  std::vector<std::uint8_t> fold_oks(static_cast<std::size_t>(k), 0);
 
   auto run_one_fold = [&](int i) {
     const std::size_t start = static_cast<std::size_t>(i) * fold_sz;
@@ -532,7 +532,7 @@ SimRunner::WalkForwardSummary SimRunner::run_walk_forward(
     SimRunner fold_runner(cfg_, fold_cfg);
     fold_results[static_cast<std::size_t>(i)] =
         fold_runner.run_ticks(ticks.subspan(start, count), &fold_ok);
-    fold_oks[static_cast<std::size_t>(i)] = fold_ok;
+    fold_oks[static_cast<std::size_t>(i)] = fold_ok ? 1 : 0;
   };
 
   if (can_parallel) {

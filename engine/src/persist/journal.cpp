@@ -28,8 +28,11 @@ struct StatementResetGuard {
   SQLite::Statement& stmt;
   explicit StatementResetGuard(SQLite::Statement& s) noexcept : stmt(s) {}
   ~StatementResetGuard() noexcept {
-    stmt.tryReset();
-    stmt.clearBindings();
+    try {
+      stmt.tryReset();
+      stmt.clearBindings();
+    } catch (...) {
+    }
   }
   StatementResetGuard(const StatementResetGuard&) = delete;
   StatementResetGuard& operator=(const StatementResetGuard&) = delete;
@@ -132,8 +135,8 @@ void Journal::write_event(core::Nanos at_ns,
                           std::string_view kind,
                           std::string_view json_payload) {
   // Reuse member scratch strings so bindNoCopy binds TEXT (not BLOB) with zero per-call allocs.
-  scratch_kind_.assign(kind.data(), kind.size());
-  scratch_payload_.assign(json_payload.data(), json_payload.size());
+  scratch_kind_.assign(kind);
+  scratch_payload_.assign(json_payload);
   stmt_event_->bind(1, static_cast<std::int64_t>(at_ns));
   stmt_event_->bindNoCopy(2, scratch_kind_);
   stmt_event_->bindNoCopy(3, scratch_payload_);

@@ -85,7 +85,7 @@ bool try_parse_allmids_fast(std::string_view text,
         ++p;
         return true;
       }
-      if (ch == '\\' || ch < 0x20) return false;  // defer escapes/invalid control chars to DOM
+      if (ch == '\\' || ch < 0x20 || ch >= 0x80) return false;  // defer escapes/non-ASCII to DOM
       ++p;
     }
     return false;

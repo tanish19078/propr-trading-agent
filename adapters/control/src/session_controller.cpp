@@ -719,7 +719,7 @@ void SessionController::run_hl_loop_(StartSessionRequest req,
       break;
     }
 
-    bool batch_had_ticks = false;
+    bool batch_dirty = false;
     bus.wait_and_drain(
         [&](core::Event& ev) {
           if (halted) return;
@@ -728,6 +728,7 @@ void SessionController::run_hl_loop_(StartSessionRequest req,
                 using T = std::decay_t<decltype(e)>;
                 if constexpr (std::is_same_v<T, schemas::v1::WsStatusV1>) {
                   ws_up = e.connected;
+                  batch_dirty = true;
                   if (!e.connected) {
                     clean_reconciles = 0;
                     if (sm.state() == app::AppState::Live) {
@@ -741,6 +742,7 @@ void SessionController::run_hl_loop_(StartSessionRequest req,
                   }
                 } else if constexpr (std::is_same_v<T, schemas::v1::FillV1>) {
                   ++fills_cnt;
+                  batch_dirty = true;
                   if (const auto sit = strategies.find(e.asset_base); sit != strategies.end()) {
                     sit->second->on_fill(e);
                   }
@@ -759,6 +761,7 @@ void SessionController::run_hl_loop_(StartSessionRequest req,
                   if (e.status == "filled" || e.status == "triggered" ||
                       e.status == "canceled" || e.status == "rejected") {
                     need_reconcile = true;
+                    batch_dirty = true;
                     push_event_("info", "Order " + e.asset_base + " " + e.status +
                                             " (oid=" + std::to_string(e.oid) + ")");
                   }
@@ -842,7 +845,11 @@ void SessionController::run_hl_loop_(StartSessionRequest req,
                         }
                       }
                     }
-                    batch_had_ticks = true;
+                    batch_dirty = true;
+                    if (shadow_eq && ws_up && sm.state() == app::AppState::Blind) {
+                      sm.transition(app::AppState::Live);
+                      push_event_("ok", "WS ticks resumed -> recovered BLIND -> LIVE");
+                    }
                   }
                 }
               },
@@ -850,7 +857,7 @@ void SessionController::run_hl_loop_(StartSessionRequest req,
         },
         std::chrono::milliseconds(100));
 
-    if (batch_had_ticks) {
+    if (batch_dirty) {
       sync_tel(ticks_cnt, ws_up, feed.reconnects(), orders_sent, fills_cnt);
     }
 
@@ -868,7 +875,9 @@ void SessionController::run_hl_loop_(StartSessionRequest req,
       last_rec_ns = now_ns;
       if (exec.fetch_clearinghouse_state(account).has_value()) {
         ++clean_reconciles;
-        if (ws_up && sm.state() == app::AppState::Blind && clean_reconciles >= 2) {
+        const core::Nanos cur_silence_ms = (clock.now_ns() - last_tick_ns) / 1'000'000LL;
+        if (ws_up && cur_silence_ms < cfg_.limits.ws_blind_mode_after_ms &&
+            sm.state() == app::AppState::Blind && clean_reconciles >= 2) {
           sm.transition(app::AppState::Live);
           push_event_("ok", "Reconcile clean -> recovered BLIND -> LIVE");
         }

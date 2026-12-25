@@ -67,9 +67,9 @@ core::Money ExchangeSimulator::max_drawdown() const {
   return max_drawdown_;
 }
 
-ExchangeSimulator::AssetSlot& ExchangeSimulator::get_or_create_slot_(const std::string& base) {
-  for (auto& slot : asset_slots_) {
-    if (slot.base == base) return slot;
+std::size_t ExchangeSimulator::get_or_create_slot_idx_(const std::string& base) {
+  for (std::size_t i = 0; i < asset_slots_.size(); ++i) {
+    if (asset_slots_[i].base == base) return i;
   }
   auto [mit, _] = last_mark_.try_emplace(base, 0);
   Holding* hp = nullptr;
@@ -77,7 +77,7 @@ ExchangeSimulator::AssetSlot& ExchangeSimulator::get_or_create_slot_(const std::
     hp = &hit->second;
   }
   asset_slots_.push_back(AssetSlot{base, &mit->second, hp});
-  return asset_slots_.back();
+  return asset_slots_.size() - 1;
 }
 
 void ExchangeSimulator::recompute_and_sync_mirror_() {
@@ -223,8 +223,8 @@ void ExchangeSimulator::check_brackets_holding_(Holding& h, const std::string& a
 
 bool ExchangeSimulator::tick(const TickV1& t) {
   Guard g(mu_, cfg_.thread_safe);
-  auto& slot = get_or_create_slot_(t.base);
-  *slot.mark_ptr = t.mark_micro;
+  const std::size_t slot_idx = get_or_create_slot_idx_(t.base);
+  *asset_slots_[slot_idx].mark_ptr = t.mark_micro;
 
   const int fills_before = fills_emitted_;
   if (!pending_.empty()) [[unlikely]] {
@@ -240,7 +240,7 @@ bool ExchangeSimulator::tick(const TickV1& t) {
     }
   }
   if (active_holdings_ > 0) {
-    Holding* hp = slot.holding_ptr;
+    Holding* hp = asset_slots_[slot_idx].holding_ptr;
     if (hp && hp->qty > 0) {
       if (cfg_.honor_brackets) {
         check_brackets_holding_(*hp, t.base, t.mark_micro);
@@ -360,7 +360,7 @@ ExecutionReportV1 ExchangeSimulator::apply_entry_fill_(
 
   auto& h = holdings_[cmd.asset_base];
   if (h.pos_id.empty()) h.pos_id = "sim_pos_" + cmd.asset_base;
-  get_or_create_slot_(cmd.asset_base).holding_ptr = &h;
+  asset_slots_[get_or_create_slot_idx_(cmd.asset_base)].holding_ptr = &h;
   PositionStatusV1 pos_status = PositionStatusV1::Opened;
   core::Money realized = 0;
 

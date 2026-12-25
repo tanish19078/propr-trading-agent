@@ -837,8 +837,9 @@ int HyperliquidRunner::run() {
           sync_trail_and_account_stops(/*persist_blob=*/true);
           maybe_write_checkpoint(now_ns);
           ++consecutive_clean_reconciles;
-          if (ws_connected && sm.state() == app::AppState::Blind &&
-              consecutive_clean_reconciles >= 2) {
+          const core::Nanos cur_silence_ms = (clock.now_ns() - last_good_tick_ns) / 1'000'000LL;
+          if (ws_connected && cur_silence_ms < cfg_.limits.ws_blind_mode_after_ms &&
+              sm.state() == app::AppState::Blind && consecutive_clean_reconciles >= 2) {
             QUICKTRADE_LOG_INFO("WS up + {} clean reconciles -> recovering BLIND -> LIVE",
                            consecutive_clean_reconciles);
             sm.transition(app::AppState::Live);

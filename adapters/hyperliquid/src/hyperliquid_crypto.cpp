@@ -498,6 +498,7 @@ class ScopedBnCtx {
   ~ScopedBnCtx() {
     if (!ctx_) return;
     BN_CTX_end(ctx_.get());
+    if (poisoned_) return;
     auto& pool = pool_state_();
     std::lock_guard<std::mutex> lock(pool.mu);
     if (pool.free_list.size() < 8) {
@@ -509,6 +510,7 @@ class ScopedBnCtx {
   ScopedBnCtx& operator=(const ScopedBnCtx&) = delete;
 
   BN_CTX* get() const noexcept { return ctx_.get(); }
+  void mark_poisoned() noexcept { poisoned_ = true; }
   explicit operator bool() const noexcept { return static_cast<bool>(ctx_); }
 
  private:
@@ -522,10 +524,11 @@ class ScopedBnCtx {
   }
 
   CtxPtr ctx_;
+  bool poisoned_{false};
 };
 
 // Always wipes secret BIGNUM limbs (private key / RFC 6979 nonce intermediates)
-// BEFORE BN_CTX_end() returns memory to the pool.
+// before BN_CTX_end() / BN_CTX_free().
 struct SecretBnWiper {
   BIGNUM* bns[4]{nullptr, nullptr, nullptr, nullptr};
   ~SecretBnWiper() noexcept {
@@ -533,6 +536,23 @@ struct SecretBnWiper {
       if (b) BN_clear(b);
     }
   }
+};
+
+// Dedicated per-call signing BN_CTX: BN_CTX_free() cleanses all OpenSSL internal
+// temporary BIGNUM pool limbs (EC_POINT_mul / BN_mod_inverse intermediates) on exit,
+// so no key- or nonce-derived memory ever persists in a process-wide pool.
+struct SigningBnCtx {
+  CtxPtr ctx;
+  SigningBnCtx() : ctx(BN_CTX_new()) {
+    if (ctx) BN_CTX_start(ctx.get());
+  }
+  ~SigningBnCtx() {
+    if (ctx) BN_CTX_end(ctx.get());
+  }
+  SigningBnCtx(const SigningBnCtx&) = delete;
+  SigningBnCtx& operator=(const SigningBnCtx&) = delete;
+  BN_CTX* get() const noexcept { return ctx.get(); }
+  explicit operator bool() const noexcept { return static_cast<bool>(ctx); }
 };
 
 }  // namespace
@@ -569,7 +589,7 @@ core::Result<HyperliquidSigner> HyperliquidSigner::from_hex_key(std::string_view
   }
 
   const auto& params = secp256k1_params();
-  ScopedBnCtx ctx;
+  SigningBnCtx ctx;
   if (!params.ok || !ctx) {
     return core::make_error(core::Error::Code::Unknown, "secp256k1 init failed");
   }
@@ -600,7 +620,7 @@ core::Result<HyperliquidSigner> HyperliquidSigner::from_hex_key(std::string_view
 
 core::Result<HlSignature> HyperliquidSigner::sign_digest(const Bytes32& digest) const {
   const auto& params = secp256k1_params();
-  ScopedBnCtx ctx;
+  SigningBnCtx ctx;
   if (!params.ok || !ctx) {
     return core::make_error(core::Error::Code::Unknown, "secp256k1 init failed");
   }
@@ -733,6 +753,7 @@ bool HyperliquidSigner::verify_digest(const Bytes32& digest,
   if (!r || !s || !z || !r_inv || !u1 || !u2 || !z_neg ||
       !BN_bin2bn(r_bytes.data(), 32, r) || !BN_bin2bn(s_bytes.data(), 32, s) ||
       !BN_bin2bn(digest.data(), 32, z)) {
+    ctx.mark_poisoned();
     return false;
   }
   if (BN_is_zero(r) || BN_cmp(r, n) >= 0 || BN_is_zero(s) || BN_cmp(s, n) >= 0) {

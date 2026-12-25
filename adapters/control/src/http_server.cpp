@@ -223,9 +223,16 @@ bool LocalHttpServer::start() {
 }
 
 void LocalHttpServer::stop() {
-  stop_.store(true, std::memory_order_release);
+  {
+    std::lock_guard<std::mutex> lk(queue_mu_);
+    stop_.store(true, std::memory_order_release);
+  }
   if (accept_thread_.joinable()) {
     accept_thread_.join();
+  }
+  {
+    std::lock_guard<std::mutex> lk(queue_mu_);
+    stop_.store(true, std::memory_order_release);
   }
   queue_cv_.notify_all();
   for (auto& w : workers_) {
@@ -275,10 +282,8 @@ void LocalHttpServer::worker_loop_() {
       queue_cv_.wait(lk, [this] {
         return stop_.load(std::memory_order_acquire) || !conn_queue_.empty();
       });
-      if (conn_queue_.empty()) {
-        if (stop_.load(std::memory_order_acquire)) break;
-        continue;
-      }
+      if (stop_.load(std::memory_order_acquire)) break;
+      if (conn_queue_.empty()) continue;
       fd = conn_queue_.front();
       conn_queue_.pop_front();
     }

@@ -135,7 +135,7 @@ class ExchangeSimulator final : public exec::OrderExecutor {
     core::Price* mark_ptr{nullptr};
     Holding* holding_ptr{nullptr};
   };
-  AssetSlot& get_or_create_slot_(const std::string& base);
+  std::size_t get_or_create_slot_idx_(const std::string& base);
 
   std::uint64_t rng_state_;
   std::unordered_map<std::string, Holding> holdings_;
