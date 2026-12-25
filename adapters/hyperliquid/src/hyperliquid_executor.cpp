@@ -564,6 +564,200 @@ core::Result<std::vector<HlCancelWire>> HyperliquidExecutor::fetch_open_orders()
   return cancels;
 }
 
+core::Result<std::vector<HlOpenOrder>> HyperliquidExecutor::fetch_open_orders_detailed() {
+  nlohmann::ordered_json req;
+  req["type"] = "frontendOpenOrders";
+  req["user"] = user_address_;
+
+  const HttpResponse resp = http_.post_json(info_url_, req.dump(), cfg_.http_timeout_ms);
+  if (!resp.ok()) {
+    return core::make_error(
+        core::Error::Code::NetworkError,
+        "fetch_open_orders_detailed failed: " +
+            (resp.error.empty() ? ("HTTP " + std::to_string(resp.status)) : resp.error));
+  }
+
+  nlohmann::json j;
+  try {
+    j = nlohmann::json::parse(resp.body);
+  } catch (const std::exception& e) {
+    return core::make_error(core::Error::Code::ParseError,
+                            std::string("frontendOpenOrders json parse failed: ") + e.what());
+  }
+  if (!j.is_array()) {
+    return core::make_error(core::Error::Code::ParseError,
+                            "frontendOpenOrders response is not an array");
+  }
+  if (meta_count() == 0 && !j.empty()) {
+    (void)refresh_meta();
+  }
+
+  std::vector<HlOpenOrder> out;
+  out.reserve(j.size());
+  for (const auto& item : j) {
+    if (!item.is_object()) continue;
+    const std::string coin = json_string_field(item, "coin");
+    if (coin.empty() || !item.contains("oid") || !item["oid"].is_number_unsigned()) continue;
+    HlOpenOrder o;
+    o.coin = coin;
+    if (const auto m = asset_meta(coin); m.has_value()) o.asset = m->asset_index;
+    o.oid = item["oid"].get<std::uint64_t>();
+    const std::string side = json_string_field(item, "side");
+    o.is_buy = (side == "B" || side == "buy");
+    o.reduce_only = item.value("reduceOnly", false);
+    o.is_trigger = item.value("isTrigger", false);
+    o.order_type = json_string_field(item, "orderType");
+    if (const auto lp = parse_hl_price(json_string_field(item, "limitPx")); lp.has_value()) {
+      o.limit_px_micro = *lp;
+    }
+    if (const auto tp = parse_hl_price(json_string_field(item, "triggerPx")); tp.has_value()) {
+      o.trigger_px_micro = *tp;
+    }
+    if (const auto sz = parse_hl_qty(json_string_field(item, "sz")); sz.has_value()) {
+      o.size_nano = *sz;
+    }
+    o.cloid = json_string_field(item, "cloid");
+    out.push_back(std::move(o));
+  }
+  return out;
+}
+
+core::Result<std::uint64_t> HyperliquidExecutor::amend_stop_loss(
+    std::string_view asset_base,
+    core::PositionSide side,
+    core::Qty quantity_nano,
+    core::Price new_stop_micro,
+    std::optional<std::uint64_t> known_sl_oid,
+    std::string_view sl_cloid) {
+  if (asset_base.empty() || quantity_nano <= 0 || new_stop_micro <= 0) {
+    return core::make_error(core::Error::Code::ParseError,
+                            "amend_stop_loss requires positive qty and stop price");
+  }
+  auto meta = resolve_asset_(asset_base);
+  if (!meta.has_value()) return meta.error();
+
+  const std::string sz_str = format_hl_size(quantity_nano, meta->sz_decimals);
+  if (sz_str == "0") {
+    return core::make_error(core::Error::Code::ParseError,
+                            "amend_stop_loss size truncated to zero");
+  }
+  const core::Qty wire_qty_nano = parse_hl_qty(sz_str).value_or(quantity_nano);
+  const bool exit_is_buy = (side == core::PositionSide::Short);
+
+  HlOrderWire sl;
+  sl.asset = meta->asset_index;
+  sl.is_buy = exit_is_buy;
+  const core::Price sl_limit =
+      apply_slippage_bps(new_stop_micro, cfg_.sl_slippage_bps, exit_is_buy);
+  sl.price = format_hl_price(sl_limit, meta->sz_decimals, /*round_up=*/exit_is_buy);
+  sl.size = sz_str;
+  sl.reduce_only = true;
+  sl.is_trigger = true;
+  sl.trigger_is_market = true;
+  sl.trigger_px = format_hl_price(new_stop_micro, meta->sz_decimals, /*round_up=*/exit_is_buy);
+  sl.tpsl = "sl";
+  if (!sl_cloid.empty()) {
+    sl.cloid = std::string(sl_cloid);
+  }
+
+  std::uint64_t target_oid = known_sl_oid.value_or(0);
+  if (target_oid == 0) {
+    if (auto open = fetch_open_orders_detailed(); open.has_value()) {
+      for (const auto& o : *open) {
+        if (o.coin != asset_base || !o.reduce_only || !o.is_trigger) continue;
+        const bool looks_like_stop =
+            (o.order_type.find("Stop") != std::string::npos) ||
+            (o.order_type.find("stop") != std::string::npos) ||
+            (o.order_type.empty() && o.is_buy == exit_is_buy);
+        if (looks_like_stop) {
+          target_oid = o.oid;
+          break;
+        }
+      }
+    }
+  }
+
+  if (target_oid > 0) {
+    const auto action_mp = pack_modify_action(target_oid, sl);
+    const std::uint64_t nonce = next_nonce_ms();
+    auto sig = signer_.sign_l1_action(action_mp, nonce, cfg_.mainnet, vault_bytes_);
+    if (!sig.has_value()) return sig.error();
+
+    nlohmann::ordered_json action_j;
+    action_j["type"] = "modify";
+    action_j["oid"] = target_oid;
+    action_j["order"] = order_wire_to_json(sl);
+    const std::string body =
+        build_exchange_envelope(std::move(action_j), nonce, *sig, vault_hex_).dump();
+
+    if (cfg_.dry_run) {
+      QUICKTRADE_LOG_INFO("hyperliquid dry_run modify SL {} oid={} triggerPx={} (nonce={}): {}",
+                          asset_base, target_oid, sl.trigger_px, nonce, body);
+      return target_oid;
+    }
+
+    const HttpResponse resp = http_.post_json(exchange_url_, body, cfg_.http_timeout_ms);
+    if (!resp.ok()) {
+      return core::make_error(
+          core::Error::Code::NetworkError,
+          "modify SL failed: " +
+              (resp.error.empty() ? ("HTTP " + std::to_string(resp.status)) : resp.error));
+    }
+
+    try {
+      const auto rj = nlohmann::json::parse(resp.body);
+      if (json_string_field(rj, "status") == "ok") {
+        // Check if nested response.data.statuses[0] carries a new resting oid or error.
+        if (rj.contains("response") && rj["response"].is_object() &&
+            rj["response"].contains("data") && rj["response"]["data"].is_object() &&
+            rj["response"]["data"].contains("statuses") &&
+            rj["response"]["data"]["statuses"].is_array() &&
+            !rj["response"]["data"]["statuses"].empty()) {
+          const auto& st0 = rj["response"]["data"]["statuses"][0];
+          if (st0.is_object() && st0.contains("resting") && st0["resting"].is_object() &&
+              st0["resting"].contains("oid") && st0["resting"]["oid"].is_number_unsigned()) {
+            return st0["resting"]["oid"].get<std::uint64_t>();
+          }
+          if (st0.is_object() && st0.contains("error")) {
+            QUICKTRADE_LOG_WARN("hyperliquid modify SL {} oid={} rejected ({}); falling back to fresh positionTpsl",
+                                asset_base, target_oid, json_string_field(st0, "error"));
+            target_oid = 0;  // fall through to place fresh protective SL
+          } else {
+            return target_oid;
+          }
+        } else {
+          return target_oid;
+        }
+      } else {
+        QUICKTRADE_LOG_WARN("hyperliquid modify SL {} returned non-ok ({}); falling back to fresh positionTpsl",
+                            asset_base, resp.body);
+        target_oid = 0;
+      }
+    } catch (const std::exception& e) {
+      return core::make_error(core::Error::Code::ParseError,
+                              std::string("modify SL response parse error: ") + e.what());
+    }
+  }
+
+  // Fallback when no resting SL oid exists yet: place a fresh reduce-only trigger stop.
+  const auto rep = submit_orders_({sl}, "positionTpsl", "", "", wire_qty_nano);
+  if (rep.status == schemas::v1::ExecutionStatusV1::Accepted ||
+      rep.status == schemas::v1::ExecutionStatusV1::Filled ||
+      rep.status == schemas::v1::ExecutionStatusV1::PartiallyFilled) {
+    // Parse "resting oid=..." if present.
+    const std::string_view prefix = "resting oid=";
+    if (rep.detail.rfind(prefix, 0) == 0) {
+      try {
+        return std::stoull(rep.detail.substr(prefix.size()));
+      } catch (const std::exception&) {
+      }
+    }
+    return std::uint64_t{0};
+  }
+  return core::make_error(core::Error::Code::NetworkError,
+                          "fallback SL placement failed: " + rep.detail);
+}
+
 core::Result<AssetMeta> HyperliquidExecutor::resolve_asset_(std::string_view coin) {
   if (auto m = asset_meta(coin); m.has_value()) return *m;
   auto refreshed = refresh_meta();

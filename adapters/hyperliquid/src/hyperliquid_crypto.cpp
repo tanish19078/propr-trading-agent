@@ -284,6 +284,46 @@ void MsgPackWriter::write_uint(std::uint64_t v) {
 
 // --- Hyperliquid L1 Action Packing & EIP-712 Digest --------------------------
 
+namespace {
+
+void write_order_wire_mp(MsgPackWriter& w, const HlOrderWire& o) {
+  const std::size_t fields = o.cloid.has_value() ? 7 : 6;
+  w.write_map_header(fields);
+  w.write_str("a");
+  w.write_uint(o.asset);
+  w.write_str("b");
+  w.write_bool(o.is_buy);
+  w.write_str("p");
+  w.write_str(o.price);
+  w.write_str("s");
+  w.write_str(o.size);
+  w.write_str("r");
+  w.write_bool(o.reduce_only);
+  w.write_str("t");
+  w.write_map_header(1);
+  if (!o.is_trigger) {
+    w.write_str("limit");
+    w.write_map_header(1);
+    w.write_str("tif");
+    w.write_str(o.tif);
+  } else {
+    w.write_str("trigger");
+    w.write_map_header(3);
+    w.write_str("isMarket");
+    w.write_bool(o.trigger_is_market);
+    w.write_str("triggerPx");
+    w.write_str(o.trigger_px);
+    w.write_str("tpsl");
+    w.write_str(o.tpsl);
+  }
+  if (o.cloid.has_value()) {
+    w.write_str("c");
+    w.write_str(*o.cloid);
+  }
+}
+
+}  // namespace
+
 std::vector<std::uint8_t> pack_order_action(const std::vector<HlOrderWire>& orders,
                                             std::string_view grouping) {
   MsgPackWriter w;
@@ -295,39 +335,7 @@ std::vector<std::uint8_t> pack_order_action(const std::vector<HlOrderWire>& orde
   w.write_str("orders");
   w.write_array_header(orders.size());
   for (const auto& o : orders) {
-    const std::size_t fields = o.cloid.has_value() ? 7 : 6;
-    w.write_map_header(fields);
-    w.write_str("a");
-    w.write_uint(o.asset);
-    w.write_str("b");
-    w.write_bool(o.is_buy);
-    w.write_str("p");
-    w.write_str(o.price);
-    w.write_str("s");
-    w.write_str(o.size);
-    w.write_str("r");
-    w.write_bool(o.reduce_only);
-    w.write_str("t");
-    w.write_map_header(1);
-    if (!o.is_trigger) {
-      w.write_str("limit");
-      w.write_map_header(1);
-      w.write_str("tif");
-      w.write_str(o.tif);
-    } else {
-      w.write_str("trigger");
-      w.write_map_header(3);
-      w.write_str("isMarket");
-      w.write_bool(o.trigger_is_market);
-      w.write_str("triggerPx");
-      w.write_str(o.trigger_px);
-      w.write_str("tpsl");
-      w.write_str(o.tpsl);
-    }
-    if (o.cloid.has_value()) {
-      w.write_str("c");
-      w.write_str(*o.cloid);
-    }
+    write_order_wire_mp(w, o);
   }
   w.write_str("grouping");
   w.write_str(grouping);
@@ -348,6 +356,20 @@ std::vector<std::uint8_t> pack_cancel_action(const std::vector<HlCancelWire>& ca
     w.write_str("o");
     w.write_uint(c.oid);
   }
+  return w.bytes();
+}
+
+std::vector<std::uint8_t> pack_modify_action(std::uint64_t oid, const HlOrderWire& order) {
+  MsgPackWriter w;
+  // Exact key order from hyperliquid-python-sdk::modify_order:
+  // {"type": "modify", "oid": oid, "order": {...}}
+  w.write_map_header(3);
+  w.write_str("type");
+  w.write_str("modify");
+  w.write_str("oid");
+  w.write_uint(oid);
+  w.write_str("order");
+  write_order_wire_mp(w, order);
   return w.bytes();
 }
 

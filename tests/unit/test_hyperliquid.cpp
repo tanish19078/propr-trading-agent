@@ -64,12 +64,16 @@ class MockHttpTransport final : public HttpTransport {
   })";
   std::string open_orders_response =
       R"([{"coin":"BTC","oid":123456789,"side":"B","limitPx":"64000","sz":"0.05"}])";
+  std::string frontend_open_orders_response =
+      R"([{"coin":"BTC","oid":999001,"side":"A","limitPx":"63000","sz":"0.01","reduceOnly":true,"isTrigger":true,"triggerPx":"64000","orderType":"Stop Market","cloid":"0x11111111111111111111111111111111"}])";
   std::string candles_response =
       R"([{"t":1700000000000,"T":1700000299999,"s":"BTC","i":"5m","o":"65000.0","h":"65250.5","l":"64900.25","c":"65123.75","v":"12.345","n":87},{"t":1700000300000,"T":1700000599999,"s":"BTC","i":"5m","o":"65123.75","h":"65300.0","l":"65100.0","c":"65280.5","v":"9.5","n":64}])";
   std::string exchange_order_response =
       R"({"status":"ok","response":{"type":"order","data":{"statuses":[{"filled":{"totalSz":"0.01","avgPx":"65010.0","oid":987654321}}]}}})";
   std::string exchange_cancel_response =
       R"({"status":"ok","response":{"type":"cancel","data":{"statuses":["success"]}}})";
+  std::string exchange_modify_response =
+      R"({"status":"ok","response":{"type":"default"}})";
 
   int exchange_post_count = 0;
 
@@ -82,6 +86,7 @@ class MockHttpTransport final : public HttpTransport {
       if (t == "allMids") return {200, mids_response, ""};
       if (t == "clearinghouseState") return {200, clearinghouse_response, ""};
       if (t == "openOrders") return {200, open_orders_response, ""};
+      if (t == "frontendOpenOrders") return {200, frontend_open_orders_response, ""};
       if (t == "candleSnapshot") return {200, candles_response, ""};
       return {400, R"({"error":"unknown info type"})", ""};
     }
@@ -91,6 +96,7 @@ class MockHttpTransport final : public HttpTransport {
       const std::string t = j["action"].value("type", "");
       if (t == "order") return {200, exchange_order_response, ""};
       if (t == "cancel") return {200, exchange_cancel_response, ""};
+      if (t == "modify") return {200, exchange_modify_response, ""};
     }
     return {404, "", "not found"};
   }
@@ -443,6 +449,60 @@ TEST(HyperliquidExecutorTest, FetchCandlesParsesFixedPointOhlcvAndValidatesReque
   // Invalid time window must fail fast without hitting transport.
   auto bad = HyperliquidExecutor::fetch_candles(http, "BTC", "5m", 2000, 1000, false);
   EXPECT_FALSE(bad.has_value());
+}
+
+TEST(HyperliquidExecutorTest, AmendStopLossSignsModifyActionAndResolvesFrontendOpenOrders) {
+  MockHttpTransport http;
+  test_support::FakeClock clock{1'700'000'000LL * 1'000'000'000LL};
+  auto signer = HyperliquidSigner::from_hex_key(kTestPrivKey);
+  ASSERT_TRUE(signer.has_value());
+
+  auto exec_res = HyperliquidExecutor::create(HyperliquidConfig{}, std::move(*signer), http, clock);
+  ASSERT_TRUE(exec_res.has_value());
+  auto& exec = **exec_res;
+  ASSERT_TRUE(exec.refresh_meta().has_value());
+
+  // 1. Detailed frontendOpenOrders parses triggerPx, reduceOnly, orderType, and cloid.
+  auto det = exec.fetch_open_orders_detailed();
+  ASSERT_TRUE(det.has_value());
+  ASSERT_EQ(det->size(), 1u);
+  EXPECT_EQ((*det)[0].oid, 999001ULL);
+  EXPECT_TRUE((*det)[0].reduce_only);
+  EXPECT_TRUE((*det)[0].is_trigger);
+  EXPECT_EQ((*det)[0].trigger_px_micro, 64'000'000'000LL);
+  EXPECT_EQ((*det)[0].order_type, "Stop Market");
+
+  // 2. amend_stop_loss resolves oid via frontendOpenOrders and signs L1 `modify` action.
+  auto oid_res = exec.amend_stop_loss("BTC", core::PositionSide::Long, 10'000'000LL,
+                                      65'200'000'000LL);
+  ASSERT_TRUE(oid_res.has_value()) << oid_res.error().message;
+  EXPECT_EQ(*oid_res, 999001ULL);
+  EXPECT_EQ(http.exchange_post_count, 1);
+
+  const auto posted = nlohmann::json::parse(http.requests.back().body);
+  EXPECT_EQ(posted["action"]["type"], "modify");
+  EXPECT_EQ(posted["action"]["oid"], 999001ULL);
+  EXPECT_EQ(posted["action"]["order"]["r"], true);
+  EXPECT_EQ(posted["action"]["order"]["b"], false);
+  EXPECT_EQ(posted["action"]["order"]["t"]["trigger"]["tpsl"], "sl");
+  EXPECT_EQ(posted["action"]["order"]["t"]["trigger"]["triggerPx"], "65200");
+
+  // Cryptographically verify EIP-712 signature over pack_modify_action bytes!
+  HlOrderWire wire;
+  wire.asset = posted["action"]["order"]["a"].get<std::uint32_t>();
+  wire.is_buy = posted["action"]["order"]["b"].get<bool>();
+  wire.price = posted["action"]["order"]["p"].get<std::string>();
+  wire.size = posted["action"]["order"]["s"].get<std::string>();
+  wire.reduce_only = posted["action"]["order"]["r"].get<bool>();
+  wire.is_trigger = true;
+  wire.trigger_is_market = posted["action"]["order"]["t"]["trigger"]["isMarket"].get<bool>();
+  wire.trigger_px = posted["action"]["order"]["t"]["trigger"]["triggerPx"].get<std::string>();
+  wire.tpsl = posted["action"]["order"]["t"]["trigger"]["tpsl"].get<std::string>();
+  const auto mp = pack_modify_action(999001ULL, wire);
+  const auto nonce = posted["nonce"].get<std::uint64_t>();
+  const auto digest = eip712_phantom_agent_digest(l1_action_hash(mp, nonce), /*is_mainnet=*/false);
+  HlSignature sig{posted["signature"]["r"], posted["signature"]["s"], posted["signature"]["v"]};
+  EXPECT_TRUE(HyperliquidSigner::verify_digest(digest, sig, kTestAddress));
 }
 
 }  // namespace

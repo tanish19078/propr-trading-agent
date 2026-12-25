@@ -66,6 +66,20 @@ struct HlCandle {
   std::int64_t trades{0};
 };
 
+struct HlOpenOrder {
+  std::string coin;
+  std::uint32_t asset{0};
+  std::uint64_t oid{0};
+  bool is_buy{false};
+  bool reduce_only{false};
+  bool is_trigger{false};
+  std::string order_type;  // e.g. "Stop Market", "Take Profit Market", "Limit"
+  core::Price limit_px_micro{0};
+  core::Price trigger_px_micro{0};
+  core::Qty size_nano{0};
+  std::string cloid;
+};
+
 // Live Hyperliquid Perps OrderExecutor.
 //
 // Safety invariants:
@@ -113,6 +127,17 @@ class HyperliquidExecutor final : public exec::OrderExecutor {
   core::Result<std::unordered_map<std::string, core::Price>> fetch_all_mids();
   core::Result<ClearinghouseSummary> fetch_clearinghouse_state(account::Account& mirror);
   core::Result<std::vector<HlCancelWire>> fetch_open_orders();
+  core::Result<std::vector<HlOpenOrder>> fetch_open_orders_detailed();
+
+  // Atomically amend (or place if absent) a reduce-only stop-loss trigger order on Hyperliquid
+  // using L1 `modify` (or fallback `positionTpsl` order). Returns the active stop oid (0 in dry_run).
+  core::Result<std::uint64_t> amend_stop_loss(
+      std::string_view asset_base,
+      core::PositionSide side,
+      core::Qty quantity_nano,
+      core::Price new_stop_micro,
+      std::optional<std::uint64_t> known_sl_oid = std::nullopt,
+      std::string_view sl_cloid = {});
 
   // Accessors
   bool is_mainnet() const noexcept { return cfg_.mainnet; }

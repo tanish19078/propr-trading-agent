@@ -66,6 +66,7 @@ struct HlSignature {
 std::vector<std::uint8_t> pack_order_action(const std::vector<HlOrderWire>& orders,
                                             std::string_view grouping);
 std::vector<std::uint8_t> pack_cancel_action(const std::vector<HlCancelWire>& cancels);
+std::vector<std::uint8_t> pack_modify_action(std::uint64_t oid, const HlOrderWire& order);
 
 // Compute Hyperliquid L1 connectionId = keccak256(msgpack(action) || u64_be(nonce) || vault_marker).
 Bytes32 l1_action_hash(const std::vector<std::uint8_t>& action_msgpack,
