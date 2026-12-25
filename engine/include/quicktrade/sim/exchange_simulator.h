@@ -35,6 +35,8 @@ struct SimConfig {
   bool thread_safe{true};         // false skips internal mutex in single-threaded backtest loops
   int breakeven_trigger_r_bps{0}; // 10000 = 1.0R favorable excursion promotes stop to breakeven
   int trail_distance_r_bps{0};    // 10000 = 1.0R trailing distance behind peak excursion
+  int funding_interval_s{3600};   // funding accrual cadence in seconds (3600 = 1h Hyperliquid)
+  int funding_rate_ppm{0};        // parts per million per interval (+ = longs pay shorts; 100 ppm = 1 bp)
 };
 
 // Unified deterministic perp simulator (longs + shorts + brackets + fault injection +
@@ -60,6 +62,7 @@ class ExchangeSimulator final : public exec::OrderExecutor {
   core::Money equity() const;
   core::Money max_drawdown() const;
   core::Money total_fees() const { return total_fees_; }
+  core::Money total_funding_micro() const { return total_funding_micro_; }
   core::Money gross_profit() const { return gross_profit_; }
   core::Money gross_loss() const { return gross_loss_; }
   int fills_emitted() const { return fills_emitted_; }
@@ -94,6 +97,7 @@ class ExchangeSimulator final : public exec::OrderExecutor {
   };
 
   void release_due_fills_();
+  void accrue_funding_(core::Nanos now_ns);
   void check_brackets_(const std::string& asset, core::Price mark);
   void check_brackets_holding_(Holding& h, const std::string& asset, core::Price mark);
   schemas::v1::ExecutionReportV1 apply_entry_fill_(
@@ -138,6 +142,8 @@ class ExchangeSimulator final : public exec::OrderExecutor {
   core::Money hwm_;
   core::Money max_drawdown_{0};
   core::Money total_fees_{0};
+  core::Money total_funding_micro_{0};
+  core::Nanos next_funding_ns_{0};
   core::Money gross_profit_{0};
   core::Money gross_loss_{0};
   int active_holdings_{0};

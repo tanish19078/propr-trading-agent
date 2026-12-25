@@ -481,3 +481,88 @@ TEST(SimulatorDrill, TracksLossesAndMaxConsecutiveLossStreak) {
   EXPECT_EQ(simulator.losses_emitted(), 3);
   EXPECT_EQ(simulator.max_consecutive_losses(), 2);
 }
+
+TEST(SimulatorDrill, PerpetualFundingAccruesForLongsAndPaysShortsExactly) {
+  constexpr core::Nanos kHourNs = 3600LL * 1'000'000'000LL;
+  constexpr core::Price kMark = 50'000LL * core::kMicroPerUnit;  // $50,000
+  constexpr core::Qty kQty = 100'000'000LL;                      // 0.1 BTC -> $5,000 notional
+  // 100 ppm = 1 bp = 0.01% per hour -> $0.50/hour on $5,000 notional -> $1.50 over 3 hours.
+  constexpr core::Money kExpectedThreeHours = core::usdc(1.50);
+
+  auto run_side = [&](schemas::v1::IntentKindV1 kind) {
+    quicktrade::test_support::FakeClock clock{1'700'000'000LL * 1'000'000'000LL};
+    core::EventBus bus;
+    core::Ulid ulid;
+    persist::Journal journal(":memory:");
+
+    account::Account account;
+    account::ChallengeRules rules;
+    rules.initial_balance = usdc(10000);
+    rules.max_overall_dd_abs = usdc(500);
+    rules.max_daily_loss_abs = usdc(200);
+
+    app::StateMachine sm;
+    sm.transition(app::AppState::Reconciling);
+    sm.transition(app::AppState::Live);
+
+    risk::RateLimiter rate(10000, 5000, clock);
+    risk::LeverageCap lev(3, 2);
+    risk::SizingPolicy sizing;
+    risk::KillSwitch kill({}, clock);
+
+    sim::ExchangeSimulator sim(
+        {.taker_fee_bps = 0,
+         .slippage_bps = 0,
+         .starting_balance = usdc(10000),
+         .honor_brackets = false,
+         .publish_snapshots = false,
+         .funding_interval_s = 3600,
+         .funding_rate_ppm = 100},
+        account, bus, clock);
+
+    const std::string secret = "fund-secret";
+    risk::RiskEngine engine(account, rules, sm, kill, rate, lev, sizing, ulid, clock, secret);
+    engine.set_daily_snapshot(account.equity());
+    exec::OrderManager om(sim, journal, sm, clock, secret);
+
+    auto tick_now = [&]() {
+      schemas::v1::TickV1 t;
+      t.base = "BTC";
+      t.mark_micro = kMark;
+      t.at_ns = clock.now_ns();
+      sim.tick(t);
+    };
+
+    tick_now();
+    schemas::v1::IntentV1 intent;
+    intent.intent_uuid = ulid.next();
+    intent.strategy_name = "test";
+    intent.kind = kind;
+    intent.asset_base = "BTC";
+    intent.quantity_nano = kQty;
+    intent.suggested_entry_price_micro = kMark;
+    intent.stop_loss_price_micro =
+        (kind == schemas::v1::IntentKindV1::OpenLong)
+            ? (49'900LL * core::kMicroPerUnit)
+            : (50'100LL * core::kMicroPerUnit);
+    auto d = engine.evaluate(intent);
+    EXPECT_NE(d.outcome, schemas::v1::RiskOutcomeV1::Reject);
+    EXPECT_TRUE(d.command.has_value());
+    EXPECT_EQ(om.execute(*d.command).status, schemas::v1::ExecutionStatusV1::Filled);
+
+    // Advance cleanly across exactly 3 hourly boundaries.
+    for (int h = 0; h < 3; ++h) {
+      clock.advance(kHourNs);
+      tick_now();
+    }
+    return std::pair<core::Money, core::Money>{sim.total_funding_micro(), account.equity()};
+  };
+
+  const auto [long_fund, long_eq] = run_side(schemas::v1::IntentKindV1::OpenLong);
+  const auto [short_fund, short_eq] = run_side(schemas::v1::IntentKindV1::OpenShort);
+
+  EXPECT_EQ(long_fund, kExpectedThreeHours);
+  EXPECT_EQ(long_eq, usdc(10000) - kExpectedThreeHours);
+  EXPECT_EQ(short_fund, -kExpectedThreeHours);
+  EXPECT_EQ(short_eq, usdc(10000) + kExpectedThreeHours);
+}

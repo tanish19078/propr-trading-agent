@@ -84,6 +84,7 @@ void ExchangeSimulator::recompute_and_sync_mirror_() {
     p.entry_price = h.avg_entry;
     p.mark_price = mark;
     p.unrealized_pnl = u;
+    p.stop_price = h.stop.value_or(0);
     mirror_.upsert_position(std::move(p));
   }
   const core::Money eq = balance_ + total_upnl;
@@ -112,6 +113,7 @@ void ExchangeSimulator::sync_position_mirror_(const std::string& asset,
     p.mark_price = mark;
     p.unrealized_pnl = u;
     p.realized_pnl = realized_pnl;
+    p.stop_price = h.stop.value_or(0);
     mirror_.upsert_position(std::move(p));
   }
 
@@ -215,6 +217,15 @@ bool ExchangeSimulator::tick(const TickV1& t) {
   if (!pending_.empty()) [[unlikely]] {
     release_due_fills_();
   }
+  if (cfg_.funding_rate_ppm != 0 && cfg_.funding_interval_s > 0 && t.at_ns > 0) {
+    const core::Nanos interval_ns =
+        static_cast<core::Nanos>(cfg_.funding_interval_s) * 1'000'000'000LL;
+    if (next_funding_ns_ == 0) {
+      next_funding_ns_ = ((t.at_ns / interval_ns) + 1) * interval_ns;
+    } else if (t.at_ns >= next_funding_ns_) [[unlikely]] {
+      accrue_funding_(t.at_ns);
+    }
+  }
   if (active_holdings_ > 0) {
     if (active_holdings_ == 1 && cached_holding_ptr_ && t.base == cached_holding_base_) {
       if (cfg_.honor_brackets) {
@@ -229,7 +240,7 @@ bool ExchangeSimulator::tick(const TickV1& t) {
         const core::Money dd = hwm_ - eq;
         if (dd > max_drawdown_) max_drawdown_ = dd;
         mirror_.update_position_mark_and_account(
-            h.pos_id, t.mark_micro, u, balance_, u, 0, 0, hwm_);
+            h.pos_id, t.mark_micro, u, balance_, u, 0, 0, hwm_, h.stop.value_or(0));
       }
     } else {
       if (cfg_.honor_brackets) {
@@ -297,6 +308,35 @@ void ExchangeSimulator::release_due_fills_() {
     }
   }
   pending_.resize(write_idx);
+}
+
+void ExchangeSimulator::accrue_funding_(core::Nanos now_ns) {
+  const core::Nanos interval_ns =
+      static_cast<core::Nanos>(cfg_.funding_interval_s) * 1'000'000'000LL;
+  if (interval_ns <= 0 || now_ns < next_funding_ns_) return;
+  const std::int64_t steps = 1 + (now_ns - next_funding_ns_) / interval_ns;
+  next_funding_ns_ += steps * interval_ns;
+  if (active_holdings_ <= 0) return;
+
+  bool changed = false;
+  for (const auto& [asset, h] : holdings_) {
+    if (h.qty <= 0) continue;
+    const auto mit = last_mark_.find(asset);
+    const core::Price mark = (mit != last_mark_.end()) ? mit->second : h.avg_entry;
+    const core::Money notional = core::notional(mark, h.qty);
+    const core::Money per_step = static_cast<core::Money>(
+        (static_cast<__int128>(notional) * cfg_.funding_rate_ppm) / 1'000'000);
+    const core::Money signed_cost =
+        (h.side == core::PositionSide::Long) ? (per_step * steps) : -(per_step * steps);
+    if (signed_cost != 0) {
+      balance_ -= signed_cost;
+      total_funding_micro_ += signed_cost;
+      changed = true;
+    }
+  }
+  if (changed) {
+    recompute_and_sync_mirror_();
+  }
 }
 
 ExecutionReportV1 ExchangeSimulator::apply_entry_fill_(
