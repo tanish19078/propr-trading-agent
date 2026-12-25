@@ -5,9 +5,92 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build \
+            ccache \
+            nlohmann-json3-dev \
+            libyaml-cpp-dev \
+            libspdlog-dev \
+            libfmt-dev \
+            libgtest-dev \
+            libsqlite3-dev \
+            libcurl4-openssl-dev \
+            libssl-dev
+
+      - name: Cache FetchContent sources
+        id: fc-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.fc-cache
+          key: fc-${{ runner.os }}-${{ hashFiles('CMakeLists.txt') }}
+
+      - name: Setup ccache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: ccache-${{ runner.os }}-${{ github.ref_name }}
+          restore-keys: ccache-${{ runner.os }}-
+          max-size: 500M
+
+      - name: Configure
+        run: |
+          FC_ARGS="-DFETCHCONTENT_BASE_DIR=${{ github.workspace }}/.fc-cache"
+          if [ "${{ steps.fc-cache.outputs.cache-hit }}" = "true" ]; then
+            FC_ARGS="${FC_ARGS} -DFETCHCONTENT_UPDATES_DISCONNECTED=ON"
+          fi
+          cmake -B build -S . -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DQUICKTRADE_WERROR=ON \
+            -DQUICKTRADE_LTO=OFF \
+            -DQUICKTRADE_NATIVE_ARCH=OFF \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            ${FC_ARGS}
+
+      - name: Build
+        run: cmake --build build -j$(nproc)
+
+      - name: Unit, integration, drill & adapter tests (parallel)
+        run: |
+          for bin in \
+            build/tests/test_kill_switch_drill \
+            build/tests/test_simulator_drill \
+            build/tests/test_strategy_sim \
+            build/tests/test_hyperliquid \
+            build/tests/test_hyperliquid_ws \
+            build/tests/test_control_server; do
+            test -x "${bin}" || { echo "Missing required test binary: ${bin}" >&2; exit 1; }
+          done
+          ctest --test-dir build --parallel "$(nproc)" --output-on-failure --no-tests=error
+
+      - name: Simulator & benchmark smoke (--sim / --bench)
+        run: |
+          ./build/apps/agent/quicktrade_agent --sim --ticks 500 --seed 13
+          ./build/apps/agent/quicktrade_agent --bench
+
+      - name: Backtest smoke on generated sample
+        run: |
+          ./build/apps/backtest/quicktrade_backtest --gen-sample 1000 data/sample_btc.csv
+          ./build/apps/backtest/quicktrade_backtest \
+            --strategy adaptive \
+            --params config/strategies/adaptive.yaml --data data/sample_btc.csv
+
+  lto-release-gate:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -25,34 +108,25 @@ jobs:
             libcurl4-openssl-dev \
             libssl-dev
 
-      - name: Configure
-        run: cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DQUICKTRADE_WERROR=ON
+      - name: Cache FetchContent sources
+        id: fc-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.fc-cache
+          key: fc-${{ runner.os }}-${{ hashFiles('CMakeLists.txt') }}
 
-      - name: Build
-        run: cmake --build build -j$(nproc)
-
-      - name: Unit + integration tests
+      - name: Configure (LTO Release -Werror)
         run: |
-          set -o pipefail
-          ctest --test-dir build --output-on-failure 2>&1 | tee /tmp/ctest_output.txt
+          FC_ARGS="-DFETCHCONTENT_BASE_DIR=${{ github.workspace }}/.fc-cache"
+          if [ "${{ steps.fc-cache.outputs.cache-hit }}" = "true" ]; then
+            FC_ARGS="${FC_ARGS} -DFETCHCONTENT_UPDATES_DISCONNECTED=ON"
+          fi
+          cmake -B build -S . -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DQUICKTRADE_WERROR=ON \
+            -DQUICKTRADE_LTO=ON \
+            -DQUICKTRADE_NATIVE_ARCH=OFF \
+            ${FC_ARGS}
 
-      - name: Release-gate drills & Hyperliquid adapter tests
-        run: |
-          ./build/tests/test_kill_switch_drill
-          ./build/tests/test_simulator_drill
-          ./build/tests/test_strategy_sim
-          ./build/tests/test_hyperliquid
-          ./build/tests/test_hyperliquid_ws
-          ./build/tests/test_control_server
-
-      - name: Simulator & benchmark smoke (--sim / --bench)
-        run: |
-          ./build/apps/agent/quicktrade_agent --sim --ticks 500 --seed 13
-          ./build/apps/agent/quicktrade_agent --bench
-
-      - name: Backtest smoke on generated sample
-        run: |
-          ./build/apps/backtest/quicktrade_backtest --gen-sample 1000 data/sample_btc.csv
-          ./build/apps/backtest/quicktrade_backtest \
-            --strategy adaptive \
-            --params config/strategies/adaptive.yaml --data data/sample_btc.csv
+      - name: Build release binaries with LTO
+        run: cmake --build build --target quicktrade_agent quicktrade_backtest -j$(nproc)
