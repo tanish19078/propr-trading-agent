@@ -1,9 +1,16 @@
 #include <gtest/gtest.h>
 
-#include <cstdio>
+#include <atomic>
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <unordered_set>
+
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 #include "fakes/fake_clock.h"
 #include "quicktrade/app/state_machine.h"
@@ -17,34 +24,63 @@ using quicktrade::persist::Journal;
 using quicktrade::core::Money;
 
 namespace {
-std::string tmp_db() {
-  auto p = fs::temp_directory_path() / ("quicktrade_test_" + std::to_string(std::rand()) + ".db");
-  return p.string();
-}
+struct ScopedTempDb {
+  std::string path;
+
+  ScopedTempDb() {
+    static std::atomic<std::uint64_t> counter{0};
+    const auto seq = counter.fetch_add(1, std::memory_order_relaxed);
+#ifdef _WIN32
+    const auto pid = static_cast<unsigned long>(_getpid());
+#else
+    const auto pid = static_cast<unsigned long>(getpid());
+#endif
+    std::string test_tag = "journal";
+    if (const auto* info = ::testing::UnitTest::GetInstance()->current_test_info()) {
+      test_tag = info->name();
+    }
+    const auto p = fs::temp_directory_path() /
+                   ("quicktrade_test_" + test_tag + "_" + std::to_string(pid) + "_" +
+                    std::to_string(seq) + ".db");
+    path = p.string();
+    cleanup();
+  }
+
+  ~ScopedTempDb() { cleanup(); }
+
+  ScopedTempDb(const ScopedTempDb&) = delete;
+  ScopedTempDb& operator=(const ScopedTempDb&) = delete;
+
+  void cleanup() const {
+    std::error_code ec;
+    fs::remove(path, ec);
+    fs::remove(path + "-wal", ec);
+    fs::remove(path + "-shm", ec);
+  }
+};
 }  // namespace
 
 TEST(JournalTest, EventsRoundtripAndTailReturnsRecent) {
-  const std::string path = tmp_db();
+  ScopedTempDb db;
   {
-    Journal j(path);
+    Journal j(db.path);
     j.write_event(100, "kind_a", "{\"x\":1}");
     j.write_event(200, "kind_b", "{\"x\":2}");
     j.write_event(300, "kind_a", "{\"x\":3}");
   }
   {
-    Journal j(path);
+    Journal j(db.path);
     auto t = j.tail(2);
     ASSERT_EQ(t.size(), 2u);
     EXPECT_EQ(t[0].at_ns, 300);
     EXPECT_EQ(t[1].at_ns, 200);
   }
-  fs::remove(path);
 }
 
 TEST(JournalTest, IntentsAreIdempotentByUuid) {
-  const std::string path = tmp_db();
+  ScopedTempDb db;
   {
-    Journal j(path);
+    Journal j(db.path);
 
     Journal::IntentRecord r1{
         .intent_uuid = "abc",
@@ -66,13 +102,12 @@ TEST(JournalTest, IntentsAreIdempotentByUuid) {
     j.update_intent_status("abc", "sent", 200);
     EXPECT_TRUE(j.unresolved_intents().empty());
   }
-  std::error_code ec; fs::remove(path, ec);
 }
 
 TEST(JournalTest, SnapshotRoundtrip) {
-  const std::string path = tmp_db();
+  ScopedTempDb db;
   {
-    Journal j(path);
+    Journal j(db.path);
     Journal::AccountSnapshot s{
         .at_ns = 500,
         .balance = 1000,
@@ -88,17 +123,16 @@ TEST(JournalTest, SnapshotRoundtrip) {
     EXPECT_EQ(last->equity, 1050);
     EXPECT_EQ(last->high_water_mark, 1100);
   }
-  std::error_code ec; fs::remove(path, ec);
 }
 
 TEST(JournalTest, CrashRecoveryReconstructsHwmDailyBaselineLossStreakTrailingStopsAndIntents) {
-  const std::string path = tmp_db();
+  ScopedTempDb db;
   constexpr quicktrade::core::Nanos kDay0 = 20'000LL * 86'400LL * 1'000'000'000LL;
   constexpr quicktrade::core::Nanos kBootNs = kDay0 + 3600LL * 1'000'000'000LL;
 
   // Session 1: write daily reset, higher HWM checkpoint, trade history, trailing stops, and 2 unresolved intents.
   {
-    Journal j(path);
+    Journal j(db.path);
     j.write_snapshot({kDay0 + 60'000'000'000LL, 5'000'000'000LL, 0, 0,
                       5'000'000'000LL, 5'000'000'000LL, "daily_reset"});
     j.write_snapshot({kDay0 + 1800LL * 1'000'000'000LL, 5'120'000'000LL, 0, 0,
@@ -126,7 +160,7 @@ TEST(JournalTest, CrashRecoveryReconstructsHwmDailyBaselineLossStreakTrailingSto
 
   // Session 2 (post-crash restart): reopen WAL and verify full reconstruction + intent reconciliation.
   {
-    Journal j(path);
+    Journal j(db.path);
     const auto rec = j.reconstruct_state(kBootNs);
     EXPECT_EQ(rec.max_hwm_micro, 5'180'000'000LL);
     EXPECT_TRUE(rec.daily_reset_matches_utc_day(kBootNs));
@@ -169,8 +203,4 @@ TEST(JournalTest, CrashRecoveryReconstructsHwmDailyBaselineLossStreakTrailingSto
     EXPECT_EQ(sum.abandoned, 1u);
     EXPECT_TRUE(j.unresolved_intents().empty());
   }
-  std::error_code ec;
-  fs::remove(path, ec);
-  fs::remove(path + "-wal", ec);
-  fs::remove(path + "-shm", ec);
 }

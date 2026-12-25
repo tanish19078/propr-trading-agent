@@ -5,8 +5,6 @@
 
 #include <gtest/gtest.h>
 
-#include <filesystem>
-
 #include "fakes/fake_clock.h"
 #include "quicktrade/account/account.h"
 #include "quicktrade/account/challenge_rules.h"
@@ -23,7 +21,6 @@
 #include "quicktrade/schemas/v1.h"
 #include "quicktrade/sim/exchange_simulator.h"
 
-namespace fs = std::filesystem;
 using namespace quicktrade;
 using quicktrade::core::usdc;
 
@@ -66,9 +63,7 @@ TEST(SimulatorDrill, RiskCoreFlattensOnFloatingLossUnderHostileSim) {
   core::EventBus bus;
   core::Ulid ulid;
 
-  const std::string db = (fs::temp_directory_path() / "drill.db").string();
-  { std::error_code _e; fs::remove(db, _e); }
-  persist::Journal journal(db);
+  persist::Journal journal(":memory:");
 
   account::Account account;
   account::ChallengeRules rules;
@@ -164,8 +159,6 @@ TEST(SimulatorDrill, RiskCoreFlattensOnFloatingLossUnderHostileSim) {
       << "flatten_all must actually close open positions";
   EXPECT_LT(account.balance(), usdc(10000))
       << "closing an adverse position must realize loss, not add notional to balance";
-
-  { std::error_code _e; fs::remove(db, _e); }
 }
 
 TEST(SimulatorDrill, ShortPositionProfitsOnDropAndTriggersTakeProfit) {

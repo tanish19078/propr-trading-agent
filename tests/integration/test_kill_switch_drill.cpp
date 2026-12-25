@@ -7,7 +7,6 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
-#include <filesystem>
 
 #include "fakes/fake_clock.h"
 #include "quicktrade/account/account.h"
@@ -20,7 +19,6 @@
 #include "quicktrade/risk/kill_switch.h"
 #include "quicktrade/sim/exchange_simulator.h"
 
-namespace fs = std::filesystem;
 using namespace quicktrade;
 
 TEST(KillSwitchDrill, AdverseTickTripsAndFlatten) {
@@ -28,9 +26,7 @@ TEST(KillSwitchDrill, AdverseTickTripsAndFlatten) {
   core::EventBus bus;
   core::Ulid ulid;
 
-  const std::string db = (fs::temp_directory_path() / "ks_drill.db").string();
-  { std::error_code _e; fs::remove(db, _e); }
-  persist::Journal journal(db);
+  persist::Journal journal(":memory:");
 
   account::Account account;
   account::ChallengeRules rules;
@@ -73,5 +69,4 @@ TEST(KillSwitchDrill, AdverseTickTripsAndFlatten) {
   EXPECT_LT(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count(),
             1000);
   EXPECT_EQ(sm.state(), app::AppState::Halted);
-  { std::error_code _e; fs::remove(db, _e); }
 }
