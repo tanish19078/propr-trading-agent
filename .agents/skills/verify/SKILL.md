@@ -34,7 +34,7 @@ ctest --test-dir build -j 4 --output-on-failure; if ($LASTEXITCODE -ne 0) { exit
    - `./build/apps/agent/quicktrade_agent --sim --assets BTC,ETH,SOL --ticks 1200 --seed 7 --strategy adaptive` (multi-asset smoke).
    - Generate sample CSV + run `quicktrade_backtest --compare-all --walk-forward 4 --funding-ppm 13 --data <tmp.csv>` (remove temp CSV afterwards).
 3. **Control Plane / UI Smoke Check:**
-   - Confirmed via `test_control_server` real loopback TCP round-trip (`GET /`, `GET /api/strategies`, `POST /api/start`, `POST /api/kill`, `POST /api/bench`, mainnet `403` refusal).
+   - Confirmed via `test_control_server` (in-process `SessionController::handle_request()` coverage for `GET /`, `GET /api/strategies`, `POST /api/start`, `POST /api/kill`, `POST /api/bench`, and mainnet `403` refusal, plus real loopback TCP round-trip on `GET /api/status`).
    - If modifying `dashboard_html.h` or `http_server.cpp`, also launch `--serve --port 18080` briefly and verify `GET /` and `GET /api/status` over loopback.
 4. **Recurring-Failure Evals:**
    - Run `.\evals\run_evals.ps1` (Windows) or `./evals/run_evals.sh` (Linux/macOS) and confirm 100% pass.

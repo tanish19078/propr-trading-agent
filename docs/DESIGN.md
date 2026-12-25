@@ -3,23 +3,23 @@
 ## Layered Module Boundaries
 
 ```
-apps/agent (quicktrade_agent)   apps/backtest (quicktrade_backtest)
-         |                                      |
-         +------------------+-------------------+
-                            |
-         +------------------+-------------------+
-         |                                      |
-adapters/control (quicktrade_control)   adapters/hyperliquid (quicktrade_hyperliquid)
-  Loopback HTTP/1.1 + embedded UI         Keccak-256, MsgPack, EIP-712, libcurl HTTP/2,
-  (optional; zero extra deps)             RFC 6455 OpenSSL TLS WS (optional)
-         |                                      |
-         +------------------+-------------------+
-                            v
-               engine/ (quicktrade_core)
-     PURE C++20 — ZERO NETWORK / HTTP / TLS / SOCKET DEPS
-     Schemas, Clock/ULID/Decimal/SHA-NI HMAC, EventBus, Account,
-     StateMachine, RiskEngine, KillSwitch, TrailingStopTracker,
-     OrderManager, SQLite WAL Journal, Strategies, ExchangeSimulator
+           apps/agent (quicktrade_agent)                 apps/backtest (quicktrade_backtest)
+                       |                                                  |
+         +-------------+-------------+                                    |
+         |                           |                                    |
+         v                           v                                    |
+adapters/control             adapters/hyperliquid                         |
+(quicktrade_control)         (quicktrade_hyperliquid)                     |
+Loopback HTTP/1.1 + UI       Keccak-256, MsgPack, EIP-712,                |
+(optional; zero extra deps)  libcurl HTTP/2, OpenSSL TLS WS               |
+         |                           |                                    |
+         +-------------+-------------+------------------------------------+
+                       v
+            engine/ (quicktrade_core)
+  PURE C++20 — ZERO NETWORK / HTTP / TLS / SOCKET DEPS
+  Schemas, Clock/ULID/Decimal/SHA-NI HMAC, EventBus, Account,
+  StateMachine, RiskEngine, KillSwitch, TrailingStopTracker,
+  OrderManager, SQLite WAL Journal, Strategies, ExchangeSimulator
 ```
 
 ## Canonical Dataflow & Fixed-Point Accounting

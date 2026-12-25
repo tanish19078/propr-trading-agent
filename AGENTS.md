@@ -111,7 +111,7 @@ See [docs/PRODUCT.md](docs/PRODUCT.md), [docs/DESIGN.md](docs/DESIGN.md), [docs/
 ### Linux / macOS
 ```bash
 # Fast local iteration (skips LTO; exports compile_commands.json)
-cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DQUICKTRADE_WERROR=ON -DQUICKTRADE_LTO=OFF
+cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DQUICKTRADE_WERROR=ON -DQUICKTRADE_LTO=OFF -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 cmake --build build -j 4
 ctest --test-dir build -j 4 --output-on-failure
 
