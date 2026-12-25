@@ -25,21 +25,12 @@ void Account::update_position_mark_and_account(std::string_view pos_id,
                                                core::Money high_water_mark,
                                                core::Price stop_price) {
   Guard g(mu_, thread_safe_);
-  if (positions_by_id_.size() == 1) {
-    auto it = positions_by_id_.begin();
-    if (it->first == pos_id) {
-      it->second.mark_price = mark_price;
-      it->second.unrealized_pnl = pos_unrealized_pnl;
-      if (stop_price >= 0) it->second.stop_price = stop_price;
-    }
-  } else {
-    for (auto& [k, p] : positions_by_id_) {
-      if (k == pos_id) {
-        p.mark_price = mark_price;
-        p.unrealized_pnl = pos_unrealized_pnl;
-        if (stop_price >= 0) p.stop_price = stop_price;
-        break;
-      }
+  for (auto& p : positions_) {
+    if (p.id.value == pos_id) {
+      p.mark_price = mark_price;
+      p.unrealized_pnl = pos_unrealized_pnl;
+      if (stop_price >= 0) p.stop_price = stop_price;
+      break;
     }
   }
   balance_ = balance;
@@ -52,16 +43,28 @@ void Account::update_position_mark_and_account(std::string_view pos_id,
 void Account::upsert_position(Position p) {
   Guard g(mu_, thread_safe_);
   if (p.is_flat()) {
-    positions_by_id_.erase(p.id.value);
-  } else {
-    positions_by_id_[p.id.value] = std::move(p);
+    for (std::size_t i = 0; i < positions_.size(); ++i) {
+      if (positions_[i].id.value == p.id.value) {
+        if (i + 1 != positions_.size()) positions_[i] = std::move(positions_.back());
+        positions_.pop_back();
+        break;
+      }
+    }
+    return;
   }
+  for (auto& existing : positions_) {
+    if (existing.id.value == p.id.value) {
+      existing = std::move(p);
+      return;
+    }
+  }
+  positions_.push_back(std::move(p));
 }
 
 void Account::set_position_stop(std::string_view asset_base, core::Price stop_price) {
   Guard g(mu_, thread_safe_);
-  for (auto& [_, p] : positions_by_id_) {
-    if (!p.is_flat() && p.asset.base == asset_base) {
+  for (auto& p : positions_) {
+    if (p.asset.base == asset_base) {
       p.stop_price = stop_price;
     }
   }
@@ -74,12 +77,18 @@ void Account::raise_high_water_mark(core::Money hwm) {
 
 void Account::erase_position(const core::PositionId& id) {
   Guard g(mu_, thread_safe_);
-  positions_by_id_.erase(id.value);
+  for (std::size_t i = 0; i < positions_.size(); ++i) {
+    if (positions_[i].id.value == id.value) {
+      if (i + 1 != positions_.size()) positions_[i] = std::move(positions_.back());
+      positions_.pop_back();
+      break;
+    }
+  }
 }
 
 void Account::clear_positions() {
   Guard g(mu_, thread_safe_);
-  positions_by_id_.clear();
+  positions_.clear();
 }
 
 Account::Snapshot Account::snapshot() const {
@@ -92,7 +101,7 @@ Account::Snapshot Account::snapshot() const {
   s.high_water_mark = high_water_mark_;
   s.equity = balance_ + total_unrealized_pnl_ + isolated_position_margin_;
   s.free_margin = balance_ - cross_position_margin_ - isolated_position_margin_;
-  for (const auto& [_, p] : positions_by_id_) {
+  for (const auto& p : positions_) {
     if (!p.is_flat()) {
       ++s.open_positions;
       const core::Price px = p.mark_price > 0 ? p.mark_price : p.entry_price;
@@ -108,7 +117,7 @@ Account::FastMetrics Account::fast_metrics() const noexcept {
   return FastMetrics{
       .equity = balance_ + total_unrealized_pnl_ + isolated_position_margin_,
       .high_water_mark = high_water_mark_,
-      .open_positions = positions_by_id_.size(),
+      .open_positions = positions_.size(),
   };
 }
 
@@ -140,17 +149,12 @@ core::Money Account::high_water_mark() const {
 
 std::vector<Position> Account::open_positions() const {
   Guard g(mu_, thread_safe_);
-  std::vector<Position> out;
-  out.reserve(positions_by_id_.size());
-  for (const auto& [_, p] : positions_by_id_) {
-    if (!p.is_flat()) out.push_back(p);
-  }
-  return out;
+  return positions_;
 }
 
 std::optional<Position> Account::position_for(const core::Asset& asset) const {
   Guard g(mu_, thread_safe_);
-  for (const auto& [_, p] : positions_by_id_) {
+  for (const auto& p : positions_) {
     if (p.asset == asset && !p.is_flat()) return p;
   }
   return std::nullopt;
@@ -158,8 +162,8 @@ std::optional<Position> Account::position_for(const core::Asset& asset) const {
 
 bool Account::has_open_position(std::string_view asset_base) const {
   Guard g(mu_, thread_safe_);
-  for (const auto& [_, p] : positions_by_id_) {
-    if (!p.is_flat() && p.asset.base == asset_base) return true;
+  for (const auto& p : positions_) {
+    if (p.asset.base == asset_base) return true;
   }
   return false;
 }

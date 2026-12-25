@@ -5,6 +5,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -12,6 +13,7 @@
 #include <iostream>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "historical_feeder.h"
@@ -209,11 +211,13 @@ int main(int argc, char** argv) {
       std::string name;
       quicktrade::app::SimRunner::Summary full;
       std::optional<quicktrade::app::SimRunner::WalkForwardSummary> wf;
+      std::string error;
     };
-    std::vector<Row> rows;
-    rows.reserve(cfg.strategies.size());
+    const std::size_t n_strats = cfg.strategies.size();
+    std::vector<Row> rows(n_strats);
 
-    for (const auto& entry : cfg.strategies) {
+    auto run_strategy_idx = [&](std::size_t idx) {
+      const auto& entry = cfg.strategies[idx];
       quicktrade::app::SimRunner::Config rc{
           .strategy_name = entry.name,
           .params_path = entry.params_path,
@@ -221,6 +225,7 @@ int main(int argc, char** argv) {
           .funding_interval_s = funding_interval_s,
           .funding_rate_ppm = funding_ppm,
           .close_at_end = true,
+          .parallel_walk_forward = false,
       };
       quicktrade::app::SimRunner runner(cfg, rc);
       bool ok = false;
@@ -228,22 +233,53 @@ int main(int argc, char** argv) {
       r.name = entry.name;
       r.full = runner.run_ticks(feeder.ticks(), &ok);
       if (!ok) {
-        std::cerr << "failed to load strategy " << entry.name << "\n";
-        return 1;
+        r.error = "failed to load strategy " + entry.name;
+        rows[idx] = std::move(r);
+        return;
       }
       if (walk_forward_folds >= 2) {
         bool wf_ok = false;
         r.wf = runner.run_walk_forward(feeder.ticks(), walk_forward_folds, &wf_ok);
         if (!wf_ok) {
-          std::cerr << "walk-forward failed for strategy " << entry.name << "\n";
-          return 1;
+          r.error = "walk-forward failed for strategy " + entry.name;
+          rows[idx] = std::move(r);
+          return;
         }
       }
-      rows.push_back(std::move(r));
+      rows[idx] = std::move(r);
+    };
+
+    if (feeder.size() >= 50'000 && n_strats >= 2) {
+      const unsigned hw = std::max(1u, std::min(4u, std::thread::hardware_concurrency()));
+      const unsigned n_threads = std::min<unsigned>(static_cast<unsigned>(n_strats), hw);
+      std::atomic<std::size_t> next_idx{0};
+      std::vector<std::thread> workers;
+      workers.reserve(n_threads);
+      for (unsigned t = 0; t < n_threads; ++t) {
+        workers.emplace_back([&]() {
+          while (true) {
+            const std::size_t idx = next_idx.fetch_add(1, std::memory_order_relaxed);
+            if (idx >= n_strats) break;
+            run_strategy_idx(idx);
+          }
+        });
+      }
+      for (auto& w : workers) w.join();
+    } else {
+      for (std::size_t i = 0; i < n_strats; ++i) {
+        run_strategy_idx(i);
+      }
     }
 
-    // Rank: survival first, then return-to-DD, then net PnL.
-    std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) {
+    for (const auto& r : rows) {
+      if (!r.error.empty()) {
+        std::cerr << r.error << "\n";
+        return 1;
+      }
+    }
+
+    // Rank: survival first, then return-to-DD, then net PnL (stable for deterministic ties).
+    std::stable_sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) {
       if (a.full.kill_switch_tripped != b.full.kill_switch_tripped) {
         return !a.full.kill_switch_tripped;
       }

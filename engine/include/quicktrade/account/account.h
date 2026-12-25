@@ -5,7 +5,6 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <vector>
 
 #include "quicktrade/account/position.h"
@@ -105,7 +104,7 @@ class Account {
   core::Money isolated_position_margin_{0};
   core::Money cross_position_margin_{0};
   core::Money high_water_mark_{0};
-  std::unordered_map<std::string, Position> positions_by_id_;
+  std::vector<Position> positions_;
 };
 
 }  // namespace quicktrade::account

@@ -1,12 +1,14 @@
 #include "quicktrade/app/sim_runner.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <charconv>
 #include <cmath>
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <thread>
 #include <unordered_map>
 
 #include "quicktrade/account/account.h"
@@ -321,9 +323,27 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
   sum.low_equity_micro = sum.initial_equity_micro;
 
   strategy::MarketSnapshot snap;
-  std::string cached_base;
-  strategy::MarketSnapshot::AssetState* cached_state = nullptr;
-  strategy::Strategy* cached_strategy = nullptr;
+  struct RunnerAssetSlot {
+    std::string base;
+    strategy::MarketSnapshot::AssetState* state{nullptr};
+    strategy::Strategy* strategy{nullptr};
+  };
+  std::vector<RunnerAssetSlot> asset_slots;
+  asset_slots.reserve(strategies.size() + 4);
+  auto resolve_slot = [&](const std::string& base) -> RunnerAssetSlot& {
+    for (auto& sl : asset_slots) {
+      if (sl.base == base) return sl;
+    }
+    auto* st = &snap.asset(base);
+    auto sit = strategies.find(base);
+    if (sit == strategies.end()) {
+      auto s = strategy::load_strategy(strat_name, params_path, base);
+      if (s) sit = strategies.emplace(base, std::move(s)).first;
+    }
+    asset_slots.push_back(
+        RunnerAssetSlot{base, st, (sit != strategies.end()) ? sit->second.get() : nullptr});
+    return asset_slots.back();
+  };
   std::int64_t next_day_ns = (start_ns / core::Clock::kNsPerDay + 1) * core::Clock::kNsPerDay;
   auto metrics = account.fast_metrics();
   bool acct_dirty = false;
@@ -375,16 +395,9 @@ SimRunner::Summary SimRunner::run_ticks(std::span<const schemas::v1::TickV1> tic
       });
     }
 
-    if (!cached_state || t.base != cached_base) [[unlikely]] {
-      cached_base = t.base;
-      cached_state = &snap.asset(t.base);
-      auto sit = strategies.find(t.base);
-      if (sit == strategies.end()) {
-        auto s = strategy::load_strategy(strat_name, params_path, t.base);
-        if (s) sit = strategies.emplace(t.base, std::move(s)).first;
-      }
-      cached_strategy = (sit != strategies.end()) ? sit->second.get() : nullptr;
-    }
+    auto& slot = resolve_slot(t.base);
+    auto* cached_state = slot.state;
+    auto* cached_strategy = slot.strategy;
     cached_state->push(t.mark_micro, t.at_ns);
     if (t.bid_micro > 0) cached_state->bid = t.bid_micro;
     if (t.ask_micro > 0) cached_state->ask = t.ask_micro;
@@ -500,20 +513,57 @@ SimRunner::WalkForwardSummary SimRunner::run_walk_forward(
   const std::size_t fold_sz = ticks.size() / static_cast<std::size_t>(k);
   if (fold_sz == 0) return wf;
 
-  double pf_sum = 0.0;
-  int pf_count = 0;
-  wf.folds.reserve(static_cast<std::size_t>(k));
+  const bool can_parallel =
+      rc_.parallel_walk_forward &&
+      (rc_.journal_path.empty() || rc_.journal_path == ":memory:") &&
+      ticks.size() >= 10'000 && k >= 2;
 
-  for (int i = 0; i < k; ++i) {
+  std::vector<Summary> fold_results(static_cast<std::size_t>(k));
+  std::vector<bool> fold_oks(static_cast<std::size_t>(k), false);
+
+  auto run_one_fold = [&](int i) {
     const std::size_t start = static_cast<std::size_t>(i) * fold_sz;
     const std::size_t count =
         (i == k - 1) ? (ticks.size() - start) : fold_sz;
     bool fold_ok = false;
     Config fold_cfg = rc_;
     fold_cfg.close_at_end = true;
+    fold_cfg.parallel_walk_forward = false;
     SimRunner fold_runner(cfg_, fold_cfg);
-    Summary fs = fold_runner.run_ticks(ticks.subspan(start, count), &fold_ok);
-    if (!fold_ok) return wf;
+    fold_results[static_cast<std::size_t>(i)] =
+        fold_runner.run_ticks(ticks.subspan(start, count), &fold_ok);
+    fold_oks[static_cast<std::size_t>(i)] = fold_ok;
+  };
+
+  if (can_parallel) {
+    const unsigned hw = std::max(1u, std::min(4u, std::thread::hardware_concurrency()));
+    const unsigned n_threads = std::min<unsigned>(static_cast<unsigned>(k), hw);
+    std::atomic<int> next_fold{0};
+    std::vector<std::thread> workers;
+    workers.reserve(n_threads);
+    for (unsigned t = 0; t < n_threads; ++t) {
+      workers.emplace_back([&]() {
+        while (true) {
+          const int idx = next_fold.fetch_add(1, std::memory_order_relaxed);
+          if (idx >= k) break;
+          run_one_fold(idx);
+        }
+      });
+    }
+    for (auto& w : workers) w.join();
+  } else {
+    for (int i = 0; i < k; ++i) {
+      run_one_fold(i);
+    }
+  }
+
+  double pf_sum = 0.0;
+  int pf_count = 0;
+  wf.folds.reserve(static_cast<std::size_t>(k));
+
+  for (int i = 0; i < k; ++i) {
+    if (!fold_oks[static_cast<std::size_t>(i)]) return wf;
+    Summary& fs = fold_results[static_cast<std::size_t>(i)];
 
     if (wf.strategy.empty()) wf.strategy = fs.strategy;
     if (!fs.kill_switch_tripped) ++wf.folds_survived;

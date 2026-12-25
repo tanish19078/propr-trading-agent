@@ -33,6 +33,7 @@ class SimRunner {
     std::optional<int> funding_interval_s;  // defaults to cfg_.limits.funding_interval_s
     std::optional<int> funding_rate_ppm;    // defaults to cfg_.limits.funding_rate_ppm
     bool close_at_end{false};
+    bool parallel_walk_forward{true};       // parallelizes memory-backed walk-forward folds
   };
 
   struct Summary {

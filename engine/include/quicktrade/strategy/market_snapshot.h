@@ -31,9 +31,9 @@ class PriceRing {
       std::copy_n(cur, keep, saved.data());
     }
     buf_.assign(cap * 2, 0);
-    psum_.assign(cap * 2, 0);
-    pabs_.assign(cap * 2, 0);
-    psq_.assign(cap * 2, 0);
+    psum_.assign(cap, 0);
+    pabs_.assign(cap, 0);
+    psq_.assign(cap, 0);
     cap_ = cap;
     size_ = 0;
     head_ = 0;
@@ -64,11 +64,8 @@ class PriceRing {
     buf_[slot] = p;
     buf_[slot + cap_] = p;
     psum_[slot] = cum_sum_;
-    psum_[slot + cap_] = cum_sum_;
     pabs_[slot] = cum_abs_;
-    pabs_[slot + cap_] = cum_abs_;
     psq_[slot] = cum_sq_;
-    psq_[slot + cap_] = cum_sq_;
 
     if (size_ < cap_) {
       ++size_;
@@ -98,10 +95,10 @@ class PriceRing {
   // O(1) exact integer sum of the last `n` marks.
   std::int64_t sum_last(std::size_t n) const noexcept {
     if (n == 0) return 0;
-    const std::uint64_t* ps = psum_.data() + (size_ < cap_ ? 0 : head_);
-    const std::uint64_t newest = ps[size_ - 1];
+    const std::size_t last = last_slot_();
+    const std::uint64_t newest = psum_[last];
     if (n < size_) {
-      return static_cast<std::int64_t>(newest - ps[size_ - 1 - n]);
+      return static_cast<std::int64_t>(newest - psum_[prev_slot_(last, n)]);
     }
     if (size_ < cap_) return static_cast<std::int64_t>(newest);
     std::int64_t sum = 0;
@@ -112,8 +109,8 @@ class PriceRing {
   // O(1) exact integer sum of |p[i] - p[i-1]| over the last `n` steps (requires size() >= n + 1).
   std::int64_t abs_diff_sum_last(std::size_t n) const noexcept {
     if (n == 0 || size_ <= n) return 0;
-    const std::uint64_t* pa = pabs_.data() + (size_ < cap_ ? 0 : head_);
-    return static_cast<std::int64_t>(pa[size_ - 1] - pa[size_ - 1 - n]);
+    const std::size_t last = last_slot_();
+    return static_cast<std::int64_t>(pabs_[last] - pabs_[prev_slot_(last, n)]);
   }
 
   // O(1) population variance over the last `n` marks via shifted-origin __int128
@@ -121,11 +118,11 @@ class PriceRing {
   double variance_last(std::size_t n) const noexcept {
     if (n <= 1 || size_ < n) return 0.0;
     unsigned __int128 sum_sq = 0;
+    const std::size_t last = last_slot_();
     if (n < size_) {
-      const unsigned __int128* p2 = psq_.data() + (size_ < cap_ ? 0 : head_);
-      sum_sq = p2[size_ - 1] - p2[size_ - 1 - n];
+      sum_sq = psq_[last] - psq_[prev_slot_(last, n)];
     } else if (size_ < cap_) {
-      sum_sq = psq_[size_ - 1];
+      sum_sq = psq_[last];
     } else {
       for (core::Price v : span()) {
         const __int128 d = static_cast<__int128>(v) - static_cast<__int128>(origin_);
@@ -184,6 +181,13 @@ class PriceRing {
   }
 
  private:
+  std::size_t last_slot_() const noexcept {
+    return (size_ < cap_) ? (size_ - 1) : (head_ == 0 ? cap_ - 1 : head_ - 1);
+  }
+  std::size_t prev_slot_(std::size_t last, std::size_t n) const noexcept {
+    return (last >= n) ? (last - n) : (last + cap_ - n);
+  }
+
   std::vector<core::Price> buf_;
   std::vector<std::uint64_t> psum_;
   std::vector<std::uint64_t> pabs_;

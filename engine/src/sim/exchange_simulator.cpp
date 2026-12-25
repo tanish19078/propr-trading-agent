@@ -67,13 +67,30 @@ core::Money ExchangeSimulator::max_drawdown() const {
   return max_drawdown_;
 }
 
+ExchangeSimulator::AssetSlot& ExchangeSimulator::get_or_create_slot_(const std::string& base) {
+  for (auto& slot : asset_slots_) {
+    if (slot.base == base) return slot;
+  }
+  auto [mit, _] = last_mark_.try_emplace(base, 0);
+  Holding* hp = nullptr;
+  if (const auto hit = holdings_.find(base); hit != holdings_.end()) {
+    hp = &hit->second;
+  }
+  asset_slots_.push_back(AssetSlot{base, &mit->second, hp});
+  return asset_slots_.back();
+}
+
 void ExchangeSimulator::recompute_and_sync_mirror_() {
   core::Money total_upnl = 0;
-  for (const auto& [asset, h] : holdings_) {
-    if (h.qty <= 0) continue;
+  for (auto& [asset, h] : holdings_) {
+    if (h.qty <= 0) {
+      h.cached_upnl = 0;
+      continue;
+    }
     auto it = last_mark_.find(asset);
     const core::Price mark = (it != last_mark_.end()) ? it->second : h.avg_entry;
     const core::Money u = calc_pnl(h.side, h.avg_entry, mark, h.qty);
+    h.cached_upnl = u;
     total_upnl += u;
 
     account::Position p;
@@ -87,11 +104,12 @@ void ExchangeSimulator::recompute_and_sync_mirror_() {
     p.stop_price = h.stop.value_or(0);
     mirror_.upsert_position(std::move(p));
   }
-  const core::Money eq = balance_ + total_upnl;
+  total_upnl_ = total_upnl;
+  const core::Money eq = balance_ + total_upnl_;
   if (eq > hwm_) hwm_ = eq;
   const core::Money dd = hwm_ - eq;
   if (dd > max_drawdown_) max_drawdown_ = dd;
-  mirror_.apply_account_update(balance_, total_upnl, 0, 0, hwm_);
+  mirror_.apply_account_update(balance_, total_upnl_, 0, 0, hwm_);
 }
 
 void ExchangeSimulator::sync_position_mirror_(const std::string& asset,
@@ -205,13 +223,8 @@ void ExchangeSimulator::check_brackets_holding_(Holding& h, const std::string& a
 
 bool ExchangeSimulator::tick(const TickV1& t) {
   Guard g(mu_, cfg_.thread_safe);
-  if (cached_mark_ptr_ && t.base == cached_mark_base_) {
-    *cached_mark_ptr_ = t.mark_micro;
-  } else {
-    auto [it, _] = last_mark_.insert_or_assign(t.base, t.mark_micro);
-    cached_mark_base_ = t.base;
-    cached_mark_ptr_ = &it->second;
-  }
+  auto& slot = get_or_create_slot_(t.base);
+  *slot.mark_ptr = t.mark_micro;
 
   const int fills_before = fills_emitted_;
   if (!pending_.empty()) [[unlikely]] {
@@ -227,27 +240,23 @@ bool ExchangeSimulator::tick(const TickV1& t) {
     }
   }
   if (active_holdings_ > 0) {
-    if (active_holdings_ == 1 && cached_holding_ptr_ && t.base == cached_holding_base_) {
+    Holding* hp = slot.holding_ptr;
+    if (hp && hp->qty > 0) {
       if (cfg_.honor_brackets) {
-        check_brackets_holding_(*cached_holding_ptr_, t.base, t.mark_micro);
+        check_brackets_holding_(*hp, t.base, t.mark_micro);
       }
-      if (active_holdings_ == 1 && cached_holding_ptr_) {
-        const Holding& h = *cached_holding_ptr_;
-        const core::Money delta = core::notional(t.mark_micro, h.qty) - h.entry_notional;
-        const core::Money u = (h.side == core::PositionSide::Long) ? delta : -delta;
-        const core::Money eq = balance_ + u;
+      if (hp->qty > 0) {
+        const core::Money delta = core::notional(t.mark_micro, hp->qty) - hp->entry_notional;
+        const core::Money new_u = (hp->side == core::PositionSide::Long) ? delta : -delta;
+        total_upnl_ += (new_u - hp->cached_upnl);
+        hp->cached_upnl = new_u;
+        const core::Money eq = balance_ + total_upnl_;
         if (eq > hwm_) hwm_ = eq;
         const core::Money dd = hwm_ - eq;
         if (dd > max_drawdown_) max_drawdown_ = dd;
         mirror_.update_position_mark_and_account(
-            h.pos_id, t.mark_micro, u, balance_, u, 0, 0, hwm_, h.stop.value_or(0));
-      }
-    } else {
-      if (cfg_.honor_brackets) {
-        check_brackets_(t.base, t.mark_micro);
-      }
-      if (active_holdings_ > 0) {
-        recompute_and_sync_mirror_();
+            hp->pos_id, t.mark_micro, new_u, balance_, total_upnl_, 0, 0, hwm_,
+            hp->stop.value_or(0));
       }
     }
   }
@@ -351,17 +360,12 @@ ExecutionReportV1 ExchangeSimulator::apply_entry_fill_(
 
   auto& h = holdings_[cmd.asset_base];
   if (h.pos_id.empty()) h.pos_id = "sim_pos_" + cmd.asset_base;
+  get_or_create_slot_(cmd.asset_base).holding_ptr = &h;
   PositionStatusV1 pos_status = PositionStatusV1::Opened;
   core::Money realized = 0;
 
   if (h.qty == 0) {
     ++active_holdings_;
-    if (active_holdings_ == 1) {
-      cached_holding_base_ = cmd.asset_base;
-      cached_holding_ptr_ = &h;
-    } else {
-      cached_holding_ptr_ = nullptr;
-    }
     h.side = side;
     h.qty = qty;
     h.avg_entry = fill_price;
@@ -422,9 +426,9 @@ ExecutionReportV1 ExchangeSimulator::apply_entry_fill_(
       pos_status = PositionStatusV1::Opened;
     } else if (h.qty == 0) {
       --active_holdings_;
-      if (cached_holding_ptr_ == &h) cached_holding_ptr_ = nullptr;
       h.avg_entry = 0;
       h.entry_notional = 0;
+      h.cached_upnl = 0;
       h.initial_risk_px = 0;
       h.best_mark = 0;
       h.breakeven_armed = false;
@@ -432,6 +436,7 @@ ExecutionReportV1 ExchangeSimulator::apply_entry_fill_(
       h.tp.reset();
       pos_status = PositionStatusV1::Closed;
     } else {
+      h.entry_notional = core::notional(h.avg_entry, h.qty);
       pos_status = PositionStatusV1::Updated;
     }
   }
@@ -503,9 +508,9 @@ ExecutionReportV1 ExchangeSimulator::apply_close_fill_(
 
   if (h.qty == 0) {
     --active_holdings_;
-    if (cached_holding_ptr_ == &h) cached_holding_ptr_ = nullptr;
     h.avg_entry = 0;
     h.entry_notional = 0;
+    h.cached_upnl = 0;
     h.initial_risk_px = 0;
     h.best_mark = 0;
     h.breakeven_armed = false;

@@ -83,6 +83,7 @@ class ExchangeSimulator final : public exec::OrderExecutor {
     core::Qty qty{0};
     core::Price avg_entry{0};
     core::Money entry_notional{0};
+    core::Money cached_upnl{0};
     core::Price initial_risk_px{0};
     core::Price best_mark{0};
     bool breakeven_armed{false};
@@ -129,16 +130,21 @@ class ExchangeSimulator final : public exec::OrderExecutor {
   core::EventBus& bus_;
   core::Clock& clock_;
 
+  struct AssetSlot {
+    std::string base;
+    core::Price* mark_ptr{nullptr};
+    Holding* holding_ptr{nullptr};
+  };
+  AssetSlot& get_or_create_slot_(const std::string& base);
+
   std::uint64_t rng_state_;
   std::unordered_map<std::string, Holding> holdings_;
   std::unordered_map<std::string, core::Price> last_mark_;
-  std::string cached_mark_base_;
-  core::Price* cached_mark_ptr_{nullptr};
-  std::string cached_holding_base_;
-  Holding* cached_holding_ptr_{nullptr};
+  std::vector<AssetSlot> asset_slots_;
   std::vector<PendingFill> pending_;
   std::deque<schemas::v1::AccountSnapshotV1> stale_buffer_;
   core::Money balance_;
+  core::Money total_upnl_{0};
   core::Money hwm_;
   core::Money max_drawdown_{0};
   core::Money total_fees_{0};

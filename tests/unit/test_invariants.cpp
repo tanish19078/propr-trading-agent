@@ -136,4 +136,27 @@ TEST(Invariants, PriceRingO1VarianceMatchesTwoPass) {
   for (int i = 0; i < 100; ++i) flat.push(95'000'000'000LL);
   EXPECT_EQ(flat.variance_last(50), 0.0);
   EXPECT_EQ(flat.stdev_last(50), 0.0);
+
+  // Boundary wrap-around checks for unmirrored prefix arrays (n == cap - 1 and n == cap).
+  quicktrade::strategy::PriceRing small(32);
+  for (int i = 0; i < 100; ++i) {
+    small.push(10'000'000'000LL + static_cast<quicktrade::core::Price>((i * 137) % 1000) * 1'000'000LL);
+    if (small.size() == 32) {
+      for (std::size_t w : {std::size_t{1}, std::size_t{15}, std::size_t{31}, std::size_t{32}}) {
+        std::int64_t ref_sum = 0;
+        const auto sl = small.span_last(w);
+        for (auto v : sl) ref_sum += v;
+        ASSERT_EQ(small.sum_last(w), ref_sum) << "i=" << i << " w=" << w;
+        if (w < small.size()) {
+          std::int64_t ref_abs = 0;
+          const auto sl2 = small.span_last(w + 1);
+          for (std::size_t k = 1; k < sl2.size(); ++k) {
+            const auto d = sl2[k] - sl2[k - 1];
+            ref_abs += d >= 0 ? d : -d;
+          }
+          ASSERT_EQ(small.abs_diff_sum_last(w), ref_abs) << "i=" << i << " w=" << w;
+        }
+      }
+    }
+  }
 }
