@@ -1,4 +1,6 @@
 build/
+build-*/
+.fc-cache/
 out/
 cmake-build-*/
 .vscode/

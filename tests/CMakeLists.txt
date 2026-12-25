@@ -9,25 +9,30 @@ function(add_quicktrade_test name path)
   gtest_discover_tests(${name})
 endfunction()
 
-# Foundation
-add_quicktrade_test(test_ulid              unit/test_ulid.cpp)
-add_quicktrade_test(test_clock             unit/test_clock.cpp)
-add_quicktrade_test(test_decimal           unit/test_decimal.cpp)
-add_quicktrade_test(test_rate_limiter      unit/test_rate_limiter.cpp)
-add_quicktrade_test(test_sizing_policy     unit/test_sizing_policy.cpp)
-add_quicktrade_test(test_account_equity    unit/test_account_equity.cpp)
-add_quicktrade_test(test_kill_switch       unit/test_kill_switch.cpp)
-add_quicktrade_test(test_journal_replay    unit/test_journal_replay.cpp)
+# Consolidated pure-core unit test binary (cuts 14 separate link + discovery steps down to 1
+# while keeping every GTest case individually discoverable under ctest).
+add_executable(quicktrade_unit_tests
+  unit/test_ulid.cpp
+  unit/test_clock.cpp
+  unit/test_decimal.cpp
+  unit/test_rate_limiter.cpp
+  unit/test_sizing_policy.cpp
+  unit/test_account_equity.cpp
+  unit/test_kill_switch.cpp
+  unit/test_journal_replay.cpp
+  unit/test_state_machine.cpp
+  unit/test_preflight.cpp
+  unit/test_schemas_roundtrip.cpp
+  unit/test_signed_command.cpp
+  unit/test_risk_engine.cpp
+  unit/test_invariants.cpp
+  ${TEST_FAKES_HEADERS}
+)
+target_link_libraries(quicktrade_unit_tests PRIVATE quicktrade_core GTest::gtest GTest::gtest_main)
+target_include_directories(quicktrade_unit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+gtest_discover_tests(quicktrade_unit_tests)
 
-# Architecture
-add_quicktrade_test(test_state_machine     unit/test_state_machine.cpp)
-add_quicktrade_test(test_preflight         unit/test_preflight.cpp)
-add_quicktrade_test(test_schemas_roundtrip unit/test_schemas_roundtrip.cpp)
-add_quicktrade_test(test_signed_command    unit/test_signed_command.cpp)
-add_quicktrade_test(test_risk_engine       unit/test_risk_engine.cpp)
-add_quicktrade_test(test_invariants        unit/test_invariants.cpp)
-
-# Integration / drills
+# Integration / release-gate drills (kept as standalone binaries referenced in docs/Makefile/CI).
 add_quicktrade_test(test_kill_switch_drill integration/test_kill_switch_drill.cpp)
 add_quicktrade_test(test_simulator_drill   integration/test_simulator_drill.cpp)
 
