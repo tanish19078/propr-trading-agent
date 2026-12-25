@@ -35,7 +35,9 @@ jobs:
         id: fc-cache
         uses: actions/cache@v4
         with:
-          path: ${{ github.workspace }}/.fc-cache
+          path: |
+            ${{ github.workspace }}/.fc-cache/sqlitecpp-src
+            ${{ github.workspace }}/.fc-cache/concurrentqueue-src
           key: fc-${{ runner.os }}-${{ hashFiles('CMakeLists.txt') }}
 
       - name: Setup ccache
@@ -75,6 +77,9 @@ jobs:
           done
           ctest --test-dir build --parallel "$(nproc)" --output-on-failure --no-tests=error
 
+      - name: Recurring-failure invariant evals
+        run: ./evals/run_evals.sh --self-test
+
       - name: Simulator & benchmark smoke (--sim / --bench)
         run: |
           ./build/apps/agent/quicktrade_agent --sim --ticks 500 --seed 13
@@ -112,7 +117,9 @@ jobs:
         id: fc-cache
         uses: actions/cache@v4
         with:
-          path: ${{ github.workspace }}/.fc-cache
+          path: |
+            ${{ github.workspace }}/.fc-cache/sqlitecpp-src
+            ${{ github.workspace }}/.fc-cache/concurrentqueue-src
           key: fc-${{ runner.os }}-${{ hashFiles('CMakeLists.txt') }}
 
       - name: Configure (LTO Release -Werror)
