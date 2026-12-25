@@ -105,22 +105,46 @@ any -> HALTED
 
 ## Build, Test, and Verification
 
-All commits must compile cleanly under `-Wall -Wextra -Werror` and pass 100% of `ctest`:
+All commits must compile cleanly under `-Wall -Wextra -Werror` and pass 100% of `ctest`.
+See [docs/PRODUCT.md](docs/PRODUCT.md), [docs/DESIGN.md](docs/DESIGN.md), [docs/SECURITY.md](docs/SECURITY.md), and [.agents/skills/verify/SKILL.md](.agents/skills/verify/SKILL.md) for product scope, architecture rationale, security/human-approval boundaries, and full verification procedures.
 
+### Linux / macOS
 ```bash
-cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DQUICKTRADE_WERROR=ON
-cmake --build build -j
-ctest --test-dir build --output-on-failure
+# Fast local iteration (skips LTO; exports compile_commands.json)
+cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DQUICKTRADE_WERROR=ON -DQUICKTRADE_LTO=OFF
+cmake --build build -j 4
+ctest --test-dir build -j 4 --output-on-failure
 
-./build/tests/test_kill_switch_drill
-./build/tests/test_simulator_drill
-./build/tests/test_strategy_sim
-./build/tests/test_hyperliquid
-./build/tests/test_hyperliquid_ws
-./build/tests/test_control_server
+# Full release build (LTO enabled) + smoke verification
+cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DQUICKTRADE_WERROR=ON
+cmake --build build -j 4
+ctest --test-dir build -j 4 --output-on-failure
 ./build/apps/agent/quicktrade_agent --bench
 ./build/apps/agent/quicktrade_agent --sim --ticks 3000 --seed 7 --strategy adaptive
-./build/apps/agent/quicktrade_agent --hl-info-check
-./build/apps/agent/quicktrade_agent --hl-ws-check
-./build/apps/agent/quicktrade_agent --serve --port 8080
+./build/apps/agent/quicktrade_agent --sim --assets BTC,ETH,SOL --ticks 1200 --seed 7 --strategy adaptive
+./build/apps/backtest/quicktrade_backtest --gen-sample 2000 data/sample_btc.csv
+./build/apps/backtest/quicktrade_backtest --compare-all --walk-forward 4 --funding-ppm 13 --data data/sample_btc.csv
+./build/apps/agent/quicktrade_agent --journal-report logs/journal.db   # inspect WAL state
+./build/apps/agent/quicktrade_agent --hl-info-check                     # read-only Testnet check
+./build/apps/agent/quicktrade_agent --hl-ws-check --assets BTC,ETH,SOL  # read-only WS check (6s default)
+./build/apps/agent/quicktrade_agent --serve --port 8080                 # loopback UI (or ./scripts/start.sh)
 ```
+
+### Windows (PowerShell 5.1 + MSYS2 UCRT64)
+```powershell
+$env:PATH = "C:\msys64\ucrt64\bin;C:\msys64\usr\bin;" + $env:PATH
+cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DQUICKTRADE_WERROR=ON -DQUICKTRADE_LTO=OFF; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+cmake --build build -j 4; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+ctest --test-dir build -j 4 --output-on-failure; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+.\evals\run_evals.ps1; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+```
+
+### Platform, Compiler & Agent Discipline (Hard-Won Traps)
+- **Trivially-destructible `thread_local` ONLY**: Every `thread_local` object in `engine/` and `adapters/` MUST satisfy `static_assert(std::is_trivially_destructible_v<T>)` (or be a trivial primitive). Non-trivial `thread_local` destructors crash MSYS2 MinGW worker threads in `tls_atexit.c` (`0xc0000374`).
+- **Keep `spdlog::spdlog` `PUBLIC` on `quicktrade_core`**: Making it `PRIVATE` hides `-DSPDLOG_COMPILED_LIB -DSPDLOG_SHARED_LIB` from downstream targets and breaks MinGW DLL linking.
+- **Apply `-Werror` strictly AFTER `FetchContent_MakeAvailable`**: Third-party dependencies (`SQLiteCpp`) must not inherit project `-Werror`.
+- **Guard self-move under `-O3`**: Compacting loops (`vec[w++] = std::move(vec[i])`) must guard `if (w != i)` to avoid self-move string clearing under GCC `-O3`.
+- **Avoid GCC 15 `-Werror=free-nonheap-object`**: Construct fixed-size wire buffers (`ws_encode_frame`) with exact upfront capacity/size instead of chained `reserve` + `push_back` + `insert` + `resize`.
+- **PowerShell 5.1 safety**: Never use `&&` / `||` or nested f-strings/JSON inside inline `python -c`. Always check `if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }` after every native command (`$ErrorActionPreference = "Stop"` does not catch non-zero native exit codes).
+- **Safe edits & CI verification**: Always ensure patch targets are unique across the file (verify replacement counts) and never overlap edits in a batch. Always verify GitHub Actions CI (`gh run list --limit 5`) after every push.
+- **Hardware RAM awareness**: Cap parallel builds (`-j 4`) on constrained hosts so LTO/GCC never exhausts RAM.
