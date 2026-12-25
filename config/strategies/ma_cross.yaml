@@ -8,5 +8,5 @@ stop_bps: 100
 tp_to_stop_x: 300      # 3.0R reward:risk
 min_efficiency_bps: 1600
 
-quantity_nano: 100000
+quantity_nano: 0  # 0 = delegate full equal-dollar risk sizing to RiskEngine
 cooldown_ticks: 30

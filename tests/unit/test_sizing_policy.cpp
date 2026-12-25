@@ -67,3 +67,24 @@ TEST(SizingPolicyTest, FeeAndSlippageCostTightensQty) {
   const auto q_tight_26 = p.max_qty(budget, entry, tight_stop, 26);
   EXPECT_LT(q_tight_26 * 3, q_tight_0);
 }
+
+TEST(SizingPolicyTest, DrawdownThrottleScalesLinearlyBetweenStartAndFloor) {
+  SizingPolicy p({
+      .max_risk_per_trade_bps = 200,
+      .max_daily_headroom_use_bps = 2500,
+      .max_overall_headroom_use_bps = 1000,
+      .drawdown_throttle_start_bps = 3000,  // 30% DD used
+      .drawdown_min_scale_bps = 2500,       // floor at 25% of base risk
+  });
+  const auto max_dd = usdc(1000);
+  const auto base = usdc(100);
+
+  // Below 30% DD used (headroom 800 -> 20% used): full 100% base risk.
+  EXPECT_EQ(p.apply_drawdown_throttle(base, max_dd, usdc(800)), usdc(100));
+  // Exactly at 30% DD used (headroom 700): still 100%.
+  EXPECT_EQ(p.apply_drawdown_throttle(base, max_dd, usdc(700)), usdc(100));
+  // Midpoint: 65% DD used (headroom 350 -> halfway between 30% and 100%) -> 62.5% of base.
+  EXPECT_EQ(p.apply_drawdown_throttle(base, max_dd, usdc(350)), usdc(62.5));
+  // At 100% DD used (headroom 0): floor 25% of base risk.
+  EXPECT_EQ(p.apply_drawdown_throttle(base, max_dd, 0), usdc(25));
+}

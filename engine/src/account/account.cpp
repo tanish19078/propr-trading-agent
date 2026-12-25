@@ -22,19 +22,22 @@ void Account::update_position_mark_and_account(std::string_view pos_id,
                                                core::Money total_unrealized_pnl,
                                                core::Money isolated_position_margin,
                                                core::Money cross_position_margin,
-                                               core::Money high_water_mark) {
+                                               core::Money high_water_mark,
+                                               core::Price stop_price) {
   Guard g(mu_, thread_safe_);
   if (positions_by_id_.size() == 1) {
     auto it = positions_by_id_.begin();
     if (it->first == pos_id) {
       it->second.mark_price = mark_price;
       it->second.unrealized_pnl = pos_unrealized_pnl;
+      if (stop_price >= 0) it->second.stop_price = stop_price;
     }
   } else {
     for (auto& [k, p] : positions_by_id_) {
       if (k == pos_id) {
         p.mark_price = mark_price;
         p.unrealized_pnl = pos_unrealized_pnl;
+        if (stop_price >= 0) p.stop_price = stop_price;
         break;
       }
     }
@@ -80,6 +83,7 @@ Account::Snapshot Account::snapshot() const {
       ++s.open_positions;
       const core::Price px = p.mark_price > 0 ? p.mark_price : p.entry_price;
       s.total_exposure_notional += core::notional(px, p.quantity);
+      s.total_open_risk_micro += p.open_heat_micro();
     }
   }
   return s;

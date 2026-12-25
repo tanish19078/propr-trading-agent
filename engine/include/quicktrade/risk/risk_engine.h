@@ -22,7 +22,11 @@ class RiskEngine {
     int max_slippage_bps{20};
     int command_ttl_ms{5000};
     bool allow_position_stacking{false};
-    int round_trip_cost_bps{0};  // estimated round-trip fee + slippage bps for sizing
+    int round_trip_cost_bps{0};     // estimated round-trip fee + slippage bps for sizing
+    int max_open_positions{0};         // 0 = unlimited concurrent portfolio positions
+    int max_portfolio_open_risk_bps{0}; // 0 = unlimited; e.g. 2000 = 20% of overall headroom total open heat
+    int loss_streak_trigger{0};        // 0 = disabled; N consecutive losses activates cooldown
+    int loss_streak_cooldown_s{0};     // seconds to block new entries after loss streak
   };
 
   RiskEngine(const account::Account& account,
@@ -53,6 +57,13 @@ class RiskEngine {
   void set_daily_snapshot(core::Money equity) { daily_snapshot_ = equity; }
   core::Money daily_snapshot() const { return daily_snapshot_; }
 
+  // Feed closed-trade outcomes into the loss-streak cooldown guardrail.
+  void record_trade_outcome(bool won, core::Nanos at_ns) noexcept;
+  int consecutive_losses() const noexcept { return consecutive_losses_; }
+  bool in_cooldown(core::Nanos now_ns) const noexcept {
+    return cooldown_until_ns_ > 0 && now_ns < cooldown_until_ns_;
+  }
+
   schemas::v1::RiskDecisionV1 evaluate(const schemas::v1::IntentV1& intent);
 
  private:
@@ -71,6 +82,8 @@ class RiskEngine {
   std::string hmac_secret_;
   Config cfg_;
   core::Money daily_snapshot_{0};
+  int consecutive_losses_{0};
+  core::Nanos cooldown_until_ns_{0};
 };
 
 }  // namespace quicktrade::risk

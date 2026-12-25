@@ -30,6 +30,29 @@ core::Money SizingPolicy::max_risk(core::Money equity,
   return std::min({cap_equity, cap_daily, cap_overall});
 }
 
+core::Money SizingPolicy::apply_drawdown_throttle(core::Money base_risk,
+                                                  core::Money max_overall_dd,
+                                                  core::Money overall_headroom) const {
+  if (base_risk <= 0) return 0;
+  if (caps_.drawdown_throttle_start_bps <= 0 ||
+      caps_.drawdown_min_scale_bps >= kBpsScale ||
+      max_overall_dd <= 0) {
+    return base_risk;
+  }
+  const core::Money dd_used = std::clamp<core::Money>(
+      max_overall_dd - overall_headroom, 0, max_overall_dd);
+  const int used_bps = static_cast<int>(
+      (static_cast<__int128>(dd_used) * kBpsScale) / max_overall_dd);
+  if (used_bps <= caps_.drawdown_throttle_start_bps) return base_risk;
+
+  const int min_scale = std::clamp(caps_.drawdown_min_scale_bps, 0, kBpsScale);
+  const int span = std::max(1, kBpsScale - caps_.drawdown_throttle_start_bps);
+  const int progress = std::min(span, used_bps - caps_.drawdown_throttle_start_bps);
+  const int scale_bps =
+      kBpsScale - static_cast<int>((static_cast<__int128>(kBpsScale - min_scale) * progress) / span);
+  return mul_bps(base_risk, std::clamp(scale_bps, min_scale, kBpsScale));
+}
+
 core::Qty SizingPolicy::max_qty(core::Money risk_budget,
                                 core::Price entry,
                                 core::Price stop,

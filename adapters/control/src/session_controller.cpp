@@ -261,6 +261,8 @@ void SessionController::run_sim_loop_(StartSessionRequest req, std::string param
       .max_risk_per_trade_bps = cfg_.limits.max_risk_per_trade_bps,
       .max_daily_headroom_use_bps = cfg_.limits.max_daily_headroom_use_bps,
       .max_overall_headroom_use_bps = cfg_.limits.max_overall_headroom_use_bps,
+      .drawdown_throttle_start_bps = cfg_.limits.drawdown_throttle_start_bps,
+      .drawdown_min_scale_bps = cfg_.limits.drawdown_min_scale_bps,
   });
   risk::KillSwitch kill(
       risk::KillSwitch::Tunables{
@@ -280,6 +282,8 @@ void SessionController::run_sim_loop_(StartSessionRequest req, std::string param
       .thread_safe = true,
       .breakeven_trigger_r_bps = cfg_.limits.breakeven_trigger_r_bps,
       .trail_distance_r_bps = cfg_.limits.trail_distance_r_bps,
+      .funding_interval_s = cfg_.limits.funding_interval_s,
+      .funding_rate_ppm = cfg_.limits.funding_rate_ppm,
   };
   sim::ExchangeSimulator simulator(sim_cfg, account, bus, clock);
 
@@ -288,7 +292,11 @@ void SessionController::run_sim_loop_(StartSessionRequest req, std::string param
   risk::RiskEngine engine(account, rules, sm, kill, rate, lev, sizing, ulid, clock, secret,
                           {.max_slippage_bps = cfg_.limits.slippage_buffer_bps,
                            .command_ttl_ms = 5000,
-                           .round_trip_cost_bps = cfg_.limits.round_trip_cost_bps});
+                           .round_trip_cost_bps = cfg_.limits.round_trip_cost_bps,
+                           .max_open_positions = cfg_.limits.max_open_positions,
+                           .max_portfolio_open_risk_bps = cfg_.limits.max_portfolio_open_risk_bps,
+                           .loss_streak_trigger = cfg_.limits.loss_streak_trigger,
+                           .loss_streak_cooldown_s = cfg_.limits.loss_streak_cooldown_s});
   engine.set_daily_snapshot(account.equity());
   exec::OrderManager order_manager(simulator, journal, sm, clock, secret);
 
@@ -390,6 +398,9 @@ void SessionController::run_sim_loop_(StartSessionRequest req, std::string param
                 } else if constexpr (std::is_same_v<T, schemas::v1::PositionUpdateV1>) {
                   if (const auto sit = strategies.find(e.asset_base); sit != strategies.end()) {
                     sit->second->on_position(e);
+                  }
+                  if (e.quantity_nano == 0 && e.realized_pnl_micro != 0) {
+                    engine.record_trade_outcome(e.realized_pnl_micro > 0, e.at_ns);
                   }
                 }
               },
@@ -536,6 +547,8 @@ void SessionController::run_hl_loop_(StartSessionRequest req,
       .max_risk_per_trade_bps = cfg_.limits.max_risk_per_trade_bps,
       .max_daily_headroom_use_bps = cfg_.limits.max_daily_headroom_use_bps,
       .max_overall_headroom_use_bps = cfg_.limits.max_overall_headroom_use_bps,
+      .drawdown_throttle_start_bps = cfg_.limits.drawdown_throttle_start_bps,
+      .drawdown_min_scale_bps = cfg_.limits.drawdown_min_scale_bps,
   });
   risk::KillSwitch kill(
       risk::KillSwitch::Tunables{
@@ -550,7 +563,11 @@ void SessionController::run_hl_loop_(StartSessionRequest req,
   risk::RiskEngine engine(account, rules, sm, kill, rate, lev, sizing, ulid, clock, secret,
                           {.max_slippage_bps = cfg_.limits.slippage_buffer_bps,
                            .command_ttl_ms = 5000,
-                           .round_trip_cost_bps = cfg_.limits.round_trip_cost_bps});
+                           .round_trip_cost_bps = cfg_.limits.round_trip_cost_bps,
+                           .max_open_positions = cfg_.limits.max_open_positions,
+                           .max_portfolio_open_risk_bps = cfg_.limits.max_portfolio_open_risk_bps,
+                           .loss_streak_trigger = cfg_.limits.loss_streak_trigger,
+                           .loss_streak_cooldown_s = cfg_.limits.loss_streak_cooldown_s});
   engine.set_daily_snapshot(account.equity());
 
   persist::Journal journal(req.dry_run ? ":memory:" : cfg_.paths.journal_path);

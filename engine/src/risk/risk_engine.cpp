@@ -45,6 +45,20 @@ RiskEngine::RiskEngine(const account::Account& account,
       hmac_secret_(hmac_secret),
       cfg_(cfg) {}
 
+void RiskEngine::record_trade_outcome(bool won, core::Nanos at_ns) noexcept {
+  if (won) {
+    consecutive_losses_ = 0;
+    cooldown_until_ns_ = 0;
+    return;
+  }
+  ++consecutive_losses_;
+  if (cfg_.loss_streak_trigger > 0 && cfg_.loss_streak_cooldown_s > 0 &&
+      consecutive_losses_ >= cfg_.loss_streak_trigger) {
+    cooldown_until_ns_ =
+        at_ns + static_cast<core::Nanos>(cfg_.loss_streak_cooldown_s) * 1'000'000'000LL;
+  }
+}
+
 OrderCommandV1 RiskEngine::build_signed_command_(const IntentV1& intent,
                                                  core::Qty final_qty,
                                                  core::Nanos now_ns) {
@@ -120,8 +134,15 @@ RiskDecisionV1 RiskEngine::evaluate(const IntentV1& intent) {
     return d;
   }
 
+  if (in_cooldown(now_ns)) {
+    d.reason = RiskReasonV1::CooldownActive;
+    d.detail = "loss_streak=" + std::to_string(consecutive_losses_);
+    return d;
+  }
+
   // Validate entry & stop-loss geometry (stop must lie on the loss side of entry).
-  if (intent.asset_base.empty() || intent.quantity_nano <= 0 ||
+  // quantity_nano == 0 delegates full volatility-normalized sizing to RiskEngine.
+  if (intent.asset_base.empty() || intent.quantity_nano < 0 ||
       intent.suggested_entry_price_micro <= 0 ||
       !intent.stop_loss_price_micro.has_value() || *intent.stop_loss_price_micro <= 0) {
     d.reason = RiskReasonV1::InvalidIntent;
@@ -144,14 +165,34 @@ RiskDecisionV1 RiskEngine::evaluate(const IntentV1& intent) {
 
   // Single consistent snapshot read of account metrics.
   const auto snap = account_.snapshot();
+  if (cfg_.max_open_positions > 0 &&
+      static_cast<int>(snap.open_positions) >= cfg_.max_open_positions) {
+    d.reason = RiskReasonV1::MaxPositionsReached;
+    d.detail = "max_open_positions=" + std::to_string(cfg_.max_open_positions);
+    return d;
+  }
+
   const core::Money overall_headroom =
       std::max<core::Money>(snap.equity - rules_.dd_floor_from(snap.high_water_mark), 0);
   const core::Money daily_headroom =
       daily_snapshot_ > 0
           ? std::max<core::Money>(snap.equity - rules_.daily_floor_from(daily_snapshot_), 0)
           : overall_headroom;
-  const core::Money risk_budget =
+  const core::Money base_risk_budget =
       sizing_.max_risk(snap.equity, daily_headroom, overall_headroom);
+  core::Money risk_budget = sizing_.apply_drawdown_throttle(
+      base_risk_budget, rules_.max_overall_dd_abs, overall_headroom);
+  if (cfg_.max_portfolio_open_risk_bps > 0) {
+    const core::Money max_port_risk = static_cast<core::Money>(
+        (static_cast<__int128>(overall_headroom) * cfg_.max_portfolio_open_risk_bps) / 10000);
+    const core::Money rem_port_risk = max_port_risk - snap.total_open_risk_micro;
+    if (rem_port_risk <= 0) {
+      d.reason = RiskReasonV1::PortfolioRiskExceeded;
+      d.detail = "open_heat=" + std::to_string(snap.total_open_risk_micro);
+      return d;
+    }
+    risk_budget = std::min(risk_budget, rem_port_risk);
+  }
   if (risk_budget <= 0) {
     d.reason = RiskReasonV1::SizeClampedToZero;
     return d;
@@ -162,10 +203,38 @@ RiskDecisionV1 RiskEngine::evaluate(const IntentV1& intent) {
     d.reason = RiskReasonV1::SizeClampedToZero;
     return d;
   }
-  const core::Qty final_qty = std::min(intent.quantity_nano, max_qty);
+
+  const core::Asset asset{intent.asset_base};
+  const int max_lev = std::max(leverage_.max_for(asset), 1);
+  core::Qty final_qty = 0;
+  if (intent.quantity_nano == 0) {
+    // RiskEngine-owned dynamic sizing: clamp risk-derived qty by remaining portfolio
+    // leverage headroom and free margin in exact 128-bit integer math (truncate down).
+    const __int128 max_port_ntl = static_cast<__int128>(snap.equity) * max_lev;
+    const __int128 rem_lev_ntl = max_port_ntl - static_cast<__int128>(snap.total_exposure_notional);
+    if (rem_lev_ntl <= 0) {
+      d.reason = RiskReasonV1::LeverageExceeded;
+      return d;
+    }
+    const __int128 max_margin_ntl = static_cast<__int128>(snap.free_margin) * max_lev;
+    if (max_margin_ntl <= 0) {
+      d.reason = RiskReasonV1::MarginInsufficient;
+      return d;
+    }
+    const __int128 cap_ntl = std::min(rem_lev_ntl, max_margin_ntl);
+    const __int128 cap_qty_128 = (cap_ntl * core::kNanoPerUnit) / entry_px;
+    const core::Qty cap_qty =
+        cap_qty_128 > 0 ? static_cast<core::Qty>(cap_qty_128) : 0;
+    final_qty = std::min(max_qty, cap_qty);
+    if (final_qty <= 0) {
+      d.reason = RiskReasonV1::SizeClampedToZero;
+      return d;
+    }
+  } else {
+    final_qty = std::min(intent.quantity_nano, max_qty);
+  }
 
   // Leverage cap across total portfolio exposure + new order notional.
-  const core::Asset asset{intent.asset_base};
   const core::Money order_notional = core::notional(entry_px, final_qty);
   if (!leverage_.permits(asset, snap.total_exposure_notional + order_notional, snap.equity)) {
     d.reason = RiskReasonV1::LeverageExceeded;
@@ -173,15 +242,15 @@ RiskDecisionV1 RiskEngine::evaluate(const IntentV1& intent) {
   }
 
   // Free margin check.
-  const core::Money required_margin =
-      order_notional / std::max(leverage_.max_for(asset), 1);
+  const core::Money required_margin = order_notional / max_lev;
   if (snap.free_margin < required_margin) {
     d.reason = RiskReasonV1::MarginInsufficient;
     return d;
   }
 
-  d.outcome = (final_qty < intent.quantity_nano) ? RiskOutcomeV1::Resize
-                                                 : RiskOutcomeV1::Approve;
+  d.outcome = (intent.quantity_nano > 0 && final_qty < intent.quantity_nano)
+                  ? RiskOutcomeV1::Resize
+                  : RiskOutcomeV1::Approve;
   d.reason = RiskReasonV1::Approved;
   d.command = build_signed_command_(intent, final_qty, now_ns);
   if (d.intent_uuid.empty()) d.intent_uuid = d.command->intent_uuid;

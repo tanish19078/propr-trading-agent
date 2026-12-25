@@ -10,5 +10,5 @@ min_width_bps: 40
 min_tp_bps: 100        # clear round-trip fee + slippage drag
 min_efficiency_bps: 1800  # skip range chop (ER < 0.18)
 
-quantity_nano: 100000
+quantity_nano: 0  # 0 = delegate full equal-dollar risk sizing to RiskEngine
 cooldown_ticks: 30

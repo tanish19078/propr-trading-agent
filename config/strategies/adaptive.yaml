@@ -8,8 +8,8 @@ er_window: 200
 trend_er_bps: 1600
 range_er_bps: 1100
 
-# 0 inherits quantity_nano from child params; >0 overrides both sub-strategies.
-quantity_nano: 100000
+# 0 = delegate full equal-dollar risk sizing to RiskEngine; >0 caps qty in nano-base.
+quantity_nano: 0
 
 momentum_params: "momentum.yaml"
 range_mr_params: "range_mr.yaml"

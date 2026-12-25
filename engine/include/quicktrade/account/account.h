@@ -26,6 +26,7 @@ class Account {
     core::Money equity{0};
     core::Money free_margin{0};
     core::Money total_exposure_notional{0};
+    core::Money total_open_risk_micro{0};
     std::size_t open_positions{0};
   };
 
@@ -55,7 +56,8 @@ class Account {
                                         core::Money total_unrealized_pnl,
                                         core::Money isolated_position_margin,
                                         core::Money cross_position_margin,
-                                        core::Money high_water_mark);
+                                        core::Money high_water_mark,
+                                        core::Price stop_price = -1);
 
   void upsert_position(Position p);
   void erase_position(const core::PositionId& id);

@@ -15,5 +15,5 @@ min_vol_bps: 6
 min_tp_bps: 120        # refuse targets that cannot easily beat round-trip costs
 min_efficiency_bps: 1600  # require directional tape (ER >= 0.16)
 
-quantity_nano: 100000
+quantity_nano: 0  # 0 = delegate full equal-dollar risk sizing to RiskEngine
 cooldown_ticks: 30

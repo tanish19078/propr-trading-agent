@@ -29,6 +29,9 @@ enum class RiskReasonV1 {
   MarginInsufficient,
   SizeClampedToZero,
   InvalidIntent,
+  MaxPositionsReached,
+  CooldownActive,
+  PortfolioRiskExceeded,
 };
 enum class ExecutionStatusV1 {
   Accepted,
@@ -68,7 +71,9 @@ NLOHMANN_JSON_SERIALIZE_ENUM(RiskReasonV1,
     {{RiskReasonV1::Approved, "approved"}, {RiskReasonV1::StateNotLive, "state_not_live"},
      {RiskReasonV1::KillSwitchArmed, "kill_switch_armed"}, {RiskReasonV1::RateLimited, "rate_limited"},
      {RiskReasonV1::LeverageExceeded, "leverage_exceeded"}, {RiskReasonV1::MarginInsufficient, "margin_insufficient"},
-     {RiskReasonV1::SizeClampedToZero, "size_clamped_to_zero"}, {RiskReasonV1::InvalidIntent, "invalid_intent"}})
+     {RiskReasonV1::SizeClampedToZero, "size_clamped_to_zero"}, {RiskReasonV1::InvalidIntent, "invalid_intent"},
+     {RiskReasonV1::MaxPositionsReached, "max_positions_reached"}, {RiskReasonV1::CooldownActive, "cooldown_active"},
+     {RiskReasonV1::PortfolioRiskExceeded, "portfolio_risk_exceeded"}})
 NLOHMANN_JSON_SERIALIZE_ENUM(ExecutionStatusV1,
     {{ExecutionStatusV1::Accepted, "accepted"}, {ExecutionStatusV1::RejectedExpired, "rejected_expired"},
      {ExecutionStatusV1::RejectedBadHmac, "rejected_bad_hmac"}, {ExecutionStatusV1::RejectedNotLive, "rejected_not_live"},

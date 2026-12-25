@@ -30,6 +30,14 @@ struct LimitsConfig {
   int round_trip_cost_bps{26};
   int breakeven_trigger_r_bps{0};
   int trail_distance_r_bps{0};
+  int drawdown_throttle_start_bps{0};
+  int drawdown_min_scale_bps{10000};
+  int max_open_positions{0};
+  int max_portfolio_open_risk_bps{0};
+  int loss_streak_trigger{0};
+  int loss_streak_cooldown_s{0};
+  int funding_interval_s{3600};
+  int funding_rate_ppm{0};
 };
 
 struct PathsConfig {

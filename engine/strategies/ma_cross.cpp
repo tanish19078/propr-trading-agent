@@ -27,7 +27,7 @@ struct Params {
   int stop_bps{50};
   int tp_to_stop_x{150};
   int min_efficiency_bps{0};
-  Qty quantity_nano{1'000'000};
+  Qty quantity_nano{0};  // 0 = delegate full headroom sizing to RiskEngine
   int cooldown_ticks{30};
 };
 

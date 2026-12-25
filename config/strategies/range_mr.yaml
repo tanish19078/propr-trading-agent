@@ -7,7 +7,7 @@ bband_stdev_x: 220         # 2.2 stdev stretch so reversion clears fees + slippa
 take_profit_to_mid_bps: 0  # target full mean reversion
 hard_stop_outer_band_bps: 80
 stop_stdev_x: 150          # 1.5 stdev beyond outer band (3.7-sigma tail stop -> ~1.47:1 R:R)
-quantity_nano: 100000      # 0.0001 BTC nominal ceiling; raise for full RiskEngine sizing
+quantity_nano: 0           # 0 = delegate full equal-dollar risk sizing to RiskEngine
 
 realised_vol_max_bps: 50
 min_tp_bps: 50             # must clear ~26 bps round-trip taker fee + slippage

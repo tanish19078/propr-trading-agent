@@ -28,7 +28,7 @@ struct Params {
   int take_profit_to_mid_bps{5};
   int hard_stop_outer_band_bps{50};
   int stop_stdev_x{0};  // >0 places stop at (stop_stdev_x * 0.01) * stdev beyond outer band
-  Qty quantity_nano{1'000'000};
+  Qty quantity_nano{0};  // 0 = delegate full headroom sizing to RiskEngine
   int realised_vol_max_bps{35};
   int min_tp_bps{0};            // skip entries whose expected reward < min_tp_bps
   int max_efficiency_bps{10000};  // skip trending regimes (ER * 10000 > ceiling)

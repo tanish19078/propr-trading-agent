@@ -59,6 +59,22 @@ RuntimeConfig load(const std::string& path) {
         get_or<int>(lim, "breakeven_trigger_r_bps", cfg.limits.breakeven_trigger_r_bps);
     cfg.limits.trail_distance_r_bps =
         get_or<int>(lim, "trail_distance_r_bps", cfg.limits.trail_distance_r_bps);
+    cfg.limits.drawdown_throttle_start_bps = get_or<int>(
+        lim, "drawdown_throttle_start_bps", cfg.limits.drawdown_throttle_start_bps);
+    cfg.limits.drawdown_min_scale_bps =
+        get_or<int>(lim, "drawdown_min_scale_bps", cfg.limits.drawdown_min_scale_bps);
+    cfg.limits.max_open_positions =
+        get_or<int>(lim, "max_open_positions", cfg.limits.max_open_positions);
+    cfg.limits.max_portfolio_open_risk_bps = get_or<int>(
+        lim, "max_portfolio_open_risk_bps", cfg.limits.max_portfolio_open_risk_bps);
+    cfg.limits.loss_streak_trigger =
+        get_or<int>(lim, "loss_streak_trigger", cfg.limits.loss_streak_trigger);
+    cfg.limits.loss_streak_cooldown_s =
+        get_or<int>(lim, "loss_streak_cooldown_s", cfg.limits.loss_streak_cooldown_s);
+    cfg.limits.funding_interval_s =
+        get_or<int>(lim, "funding_interval_s", cfg.limits.funding_interval_s);
+    cfg.limits.funding_rate_ppm =
+        get_or<int>(lim, "funding_rate_ppm", cfg.limits.funding_rate_ppm);
   }
 
   if (auto p = root["paths"]) {

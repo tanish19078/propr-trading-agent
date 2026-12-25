@@ -34,10 +34,22 @@ limits:
   round_trip_cost_bps: 26
 
   # Position risk management: promote stop to breakeven at trigger R, trail thereafter (0 = off).
-  # A/B verified on real BTC (1m/5m/15m) + 20-seed multi-regime sweep:
-  # 2.0R breakeven lock protects runaway winners without choking 3.0R trend targets.
-  breakeven_trigger_r_bps: 20000     # 2.0R favorable move -> lock fee-covered breakeven
-  trail_distance_r_bps: 0            # optional monotonic trailing stop (e.g. 10000 = 1.0R)
+  # Verified on multi-asset Hyperliquid BTC+ETH+SOL (5m/15m) + 20-seed multi-regime sweep:
+  # 1.2R breakeven + 1.2R monotonic trail locks gains before correlated reversals can trip HWM DD.
+  breakeven_trigger_r_bps: 12000     # 1.2R favorable move -> lock fee-covered breakeven
+  trail_distance_r_bps: 12000        # 1.2R monotonic trailing stop once past breakeven trigger
+
+  # Portfolio risk controls: drawdown risk throttling, open-heat cap, concurrent cap, cooldown.
+  drawdown_throttle_start_bps: 3000  # start scaling risk down linearly after 30% overall DD used
+  drawdown_min_scale_bps: 2500       # floor risk scale at 25% of base budget near DD limit
+  max_open_positions: 3              # cap simultaneous open positions across multi-asset portfolio
+  max_portfolio_open_risk_bps: 2000  # cap aggregate mark-to-stop open heat at 20% of overall headroom
+  loss_streak_trigger: 3             # 3 consecutive losing trades triggers cooldown (0 = off)
+  loss_streak_cooldown_s: 1800       # 30-minute entry pause after loss streak
+
+  # Perpetual funding accrual for simulator/backtester (0 = off; 13 ppm/hr ~= Hyperliquid 0.01%/8h).
+  funding_interval_s: 3600
+  funding_rate_ppm: 0
 
 paths:
   log_path: "logs/agent.jsonl"
