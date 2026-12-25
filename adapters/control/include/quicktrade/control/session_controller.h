@@ -49,6 +49,7 @@ class SessionController {
 
   bool is_running() const noexcept { return running_.load(std::memory_order_acquire); }
   nlohmann::json status_json() const;
+  std::string status_json_string() const;
   nlohmann::json strategies_json() const;
   nlohmann::json run_quick_benchmark() const;
   nlohmann::json run_hl_info_check() const;
@@ -128,8 +129,14 @@ class SessionController {
   std::atomic<bool> stop_req_{false};
   std::atomic<bool> kill_req_{false};
 
+  nlohmann::json build_status_json_locked_(bool is_running) const;
+
   mutable std::mutex state_mu_;
   Telemetry tel_;
+  std::uint64_t telemetry_version_{1};
+  mutable std::uint64_t cached_status_version_{0};
+  mutable bool cached_status_running_{false};
+  mutable std::string cached_status_json_;
 };
 
 }  // namespace quicktrade::control

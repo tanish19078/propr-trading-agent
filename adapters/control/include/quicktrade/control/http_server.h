@@ -1,13 +1,16 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <functional>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
-#include <unordered_map>
+#include <vector>
 
 namespace quicktrade::control {
 
@@ -57,6 +60,7 @@ class LocalHttpServer {
 
  private:
   void serve_loop_();
+  void worker_loop_();
   void handle_client_(std::intptr_t client_fd);
 
   std::string bind_addr_;
@@ -67,6 +71,10 @@ class LocalHttpServer {
   std::atomic<bool> running_{false};
   std::atomic<std::uint16_t> bound_port_{0};
   std::thread accept_thread_;
+  std::mutex queue_mu_;
+  std::condition_variable queue_cv_;
+  std::deque<std::intptr_t> conn_queue_;
+  std::vector<std::thread> workers_;
 };
 
 }  // namespace quicktrade::control

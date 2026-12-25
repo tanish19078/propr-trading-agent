@@ -61,8 +61,8 @@ int ControlRunner::run() {
   }
 
   std::cout << "\nshutting down control server & active sessions...\n";
-  controller.stop_session();
   server.stop();
+  controller.stop_session();
   return 0;
 }
 

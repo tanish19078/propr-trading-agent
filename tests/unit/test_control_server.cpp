@@ -14,6 +14,7 @@
 #include <unistd.h>
 #endif
 
+#include <atomic>
 #include <chrono>
 #include <string>
 #include <thread>
@@ -227,6 +228,47 @@ TEST(ControlServerTest, RealLoopbackTcpRoundTripOnEphemeralPort) {
   const auto body = nlohmann::json::parse(resp.substr(sep + 4));
   EXPECT_TRUE(body["ok"].get<bool>());
   EXPECT_EQ(body["app_state"].get<std::string>(), "IDLE");
+}
+
+TEST(ControlServerTest, ConcurrentRequestsDoNotBlockEmergencyKill) {
+  std::atomic<bool> slow_entered{false};
+  LocalHttpServer server("127.0.0.1", 0, [&](const HttpRequest& req) -> HttpReply {
+    if (req.path == "/api/slow") {
+      slow_entered.store(true, std::memory_order_release);
+      std::this_thread::sleep_for(std::chrono::milliseconds(250));
+      return HttpReply::json(200, R"({"ok":true,"route":"slow"})");
+    }
+    if (req.path == "/api/kill") {
+      return HttpReply::json(200, R"({"ok":true,"route":"kill"})");
+    }
+    return HttpReply::error(404, "not found");
+  });
+  ASSERT_TRUE(server.start());
+  const std::uint16_t port = server.bound_port();
+
+  std::string slow_resp;
+  std::thread slow_client([&] { slow_resp = raw_tcp_get(port, "/api/slow"); });
+
+  const auto wait_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!slow_entered.load(std::memory_order_acquire) &&
+         std::chrono::steady_clock::now() < wait_deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  ASSERT_TRUE(slow_entered.load(std::memory_order_acquire));
+
+  const auto t0 = std::chrono::steady_clock::now();
+  const std::string kill_resp = raw_tcp_get(port, "/api/kill");
+  const auto kill_ms =
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0)
+          .count();
+
+  slow_client.join();
+  server.stop();
+
+  EXPECT_NE(kill_resp.find(R"("route":"kill")"), std::string::npos);
+  EXPECT_NE(slow_resp.find(R"("route":"slow")"), std::string::npos);
+  EXPECT_LT(kill_ms, 150) << "emergency kill must not be blocked by slow requests (" << kill_ms
+                          << " ms)";
 }
 
 }  // namespace

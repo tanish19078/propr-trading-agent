@@ -34,9 +34,14 @@ void init(const std::string& path, spdlog::level::level_enum lvl) {
 }
 
 std::shared_ptr<spdlog::logger> logger() {
-  if (!g_logger) {
-    g_logger = spdlog::stderr_color_mt("quicktrade");
-  }
+  std::call_once(g_init_flag, [&]() {
+    if (!g_logger) {
+      g_logger = spdlog::get("quicktrade");
+      if (!g_logger) {
+        g_logger = spdlog::stderr_color_mt("quicktrade");
+      }
+    }
+  });
   return g_logger;
 }
 

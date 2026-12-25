@@ -213,6 +213,11 @@ bool LocalHttpServer::start() {
   listen_fd_ = static_cast<std::intptr_t>(s);
   stop_.store(false, std::memory_order_release);
   running_.store(true, std::memory_order_release);
+  constexpr std::size_t kWorkerCount = 8;
+  workers_.reserve(kWorkerCount);
+  for (std::size_t i = 0; i < kWorkerCount; ++i) {
+    workers_.emplace_back([this] { worker_loop_(); });
+  }
   accept_thread_ = std::thread([this] { serve_loop_(); });
   return true;
 }
@@ -221,6 +226,18 @@ void LocalHttpServer::stop() {
   stop_.store(true, std::memory_order_release);
   if (accept_thread_.joinable()) {
     accept_thread_.join();
+  }
+  queue_cv_.notify_all();
+  for (auto& w : workers_) {
+    if (w.joinable()) w.join();
+  }
+  workers_.clear();
+  {
+    std::lock_guard<std::mutex> lk(queue_mu_);
+    while (!conn_queue_.empty()) {
+      close_sock(static_cast<NativeSocket>(conn_queue_.front()));
+      conn_queue_.pop_front();
+    }
   }
   if (listen_fd_ != -1) {
     close_sock(static_cast<NativeSocket>(listen_fd_));
@@ -231,13 +248,41 @@ void LocalHttpServer::stop() {
 
 void LocalHttpServer::serve_loop_() {
   const auto lfd = static_cast<NativeSocket>(listen_fd_);
+  constexpr std::size_t kMaxPendingConns = 64;
   while (!stop_.load(std::memory_order_acquire)) {
-    if (!wait_readable(lfd, 100)) continue;
+    if (!wait_readable(lfd, 50)) continue;
     sockaddr_in peer{};
     socklen_t plen = sizeof(peer);
     NativeSocket cfd = ::accept(lfd, reinterpret_cast<sockaddr*>(&peer), &plen);
     if (cfd == kInvalidSock) continue;
-    handle_client_(static_cast<std::intptr_t>(cfd));
+    {
+      std::lock_guard<std::mutex> lk(queue_mu_);
+      if (conn_queue_.size() >= kMaxPendingConns) {
+        close_sock(cfd);
+        continue;
+      }
+      conn_queue_.push_back(static_cast<std::intptr_t>(cfd));
+    }
+    queue_cv_.notify_one();
+  }
+}
+
+void LocalHttpServer::worker_loop_() {
+  while (true) {
+    std::intptr_t fd = -1;
+    {
+      std::unique_lock<std::mutex> lk(queue_mu_);
+      queue_cv_.wait(lk, [this] {
+        return stop_.load(std::memory_order_acquire) || !conn_queue_.empty();
+      });
+      if (conn_queue_.empty()) {
+        if (stop_.load(std::memory_order_acquire)) break;
+        continue;
+      }
+      fd = conn_queue_.front();
+      conn_queue_.pop_front();
+    }
+    handle_client_(fd);
   }
 }
 
@@ -252,8 +297,14 @@ void LocalHttpServer::handle_client_(std::intptr_t client_fd) {
   std::size_t hdr_end = std::string::npos;
   std::size_t expected_total = 0;
 
-  while (raw.size() < kMaxRequestBytes) {
-    if (!wait_readable(cfd, 1500)) break;
+  int waited_ms = 0;
+  while (raw.size() < kMaxRequestBytes && !stop_.load(std::memory_order_acquire)) {
+    if (!wait_readable(cfd, 100)) {
+      waited_ms += 100;
+      if (waited_ms >= 1500) break;
+      continue;
+    }
+    waited_ms = 0;
     const int n = static_cast<int>(::recv(cfd, buf, sizeof(buf), 0));
     if (n <= 0) break;
     raw.append(buf, static_cast<std::size_t>(n));

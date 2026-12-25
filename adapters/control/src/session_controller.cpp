@@ -110,6 +110,7 @@ void SessionController::push_event_(std::string level, std::string msg) {
   if (tel_.recent_events.size() > 40) {
     tel_.recent_events.pop_back();
   }
+  ++telemetry_version_;
 }
 
 void SessionController::record_equity_point_(std::uint64_t tick,
@@ -186,6 +187,7 @@ core::Result<bool> SessionController::start_session(const StartSessionRequest& r
     tel_.app_state = "STARTING";
     tel_.total_ticks =
         (req.mode == "sim") ? static_cast<std::uint64_t>(n_ticks) * coins.size() : 0;
+    ++telemetry_version_;
   }
 
   stop_req_.store(false, std::memory_order_release);
@@ -223,6 +225,7 @@ void SessionController::kill_and_flatten(std::string reason) {
     std::lock_guard<std::mutex> sl(state_mu_);
     tel_.kill_switch_armed = true;
     tel_.kill_reason = reason;
+    ++telemetry_version_;
   }
   push_event_("error", "EMERGENCY KILL-SWITCH triggered (" + reason + ")");
   kill_req_.store(true, std::memory_order_release);
@@ -249,7 +252,7 @@ void SessionController::run_sim_loop_(StartSessionRequest req, std::string param
 
   persist::Journal journal(":memory:");
   journal.begin_batch();
-  account::Account account(/*thread_safe=*/true);
+  account::Account account(/*thread_safe=*/false);
 
   app::StateMachine sm;
   sm.transition(app::AppState::Reconciling);
@@ -280,7 +283,7 @@ void SessionController::run_sim_loop_(StartSessionRequest req, std::string param
       .starting_balance = rules.initial_balance,
       .honor_brackets = true,
       .publish_snapshots = false,
-      .thread_safe = true,
+      .thread_safe = false,
       .breakeven_trigger_r_bps = cfg_.limits.breakeven_trigger_r_bps,
       .trail_distance_r_bps = cfg_.limits.trail_distance_r_bps,
       .funding_interval_s = cfg_.limits.funding_interval_s,
@@ -309,6 +312,7 @@ void SessionController::run_sim_loop_(StartSessionRequest req, std::string param
       std::lock_guard<std::mutex> sl(state_mu_);
       tel_.app_state = "HALTED";
       tel_.error_msg = "failed to load strategy for " + coin;
+      ++telemetry_version_;
       running_.store(false, std::memory_order_release);
       return;
     }
@@ -331,6 +335,7 @@ void SessionController::run_sim_loop_(StartSessionRequest req, std::string param
     tel_.hwm_micro = account.high_water_mark();
     tel_.asset_prices_micro = latest_prices;
     record_equity_point_(0, account.equity(), ticks.front().mark_micro);
+    ++telemetry_version_;
   }
   push_event_("ok", "Sim session LIVE (" + join_csv(coins) + ", $" +
                         core::format_money_micro(account.equity()) + ")");
@@ -367,6 +372,7 @@ void SessionController::run_sim_loop_(StartSessionRequest req, std::string param
                                      p.quantity, p.entry_price, p.mark_price, p.unrealized_pnl});
     }
     record_equity_point_(idx, asnap.equity, primary_px);
+    ++telemetry_version_;
   };
 
   std::size_t idx = 0;
@@ -496,6 +502,7 @@ void SessionController::run_hl_loop_(StartSessionRequest req,
     std::lock_guard<std::mutex> sl(state_mu_);
     tel_.app_state = "HALTED";
     tel_.error_msg = exec_res.error().message;
+    ++telemetry_version_;
     running_.store(false, std::memory_order_release);
     return;
   }
@@ -506,6 +513,7 @@ void SessionController::run_hl_loop_(StartSessionRequest req,
   {
     std::lock_guard<std::mutex> sl(state_mu_);
     tel_.app_state = "RECONCILING";
+    ++telemetry_version_;
   }
 
   account::Account account(/*thread_safe=*/true);
@@ -521,6 +529,7 @@ void SessionController::run_hl_loop_(StartSessionRequest req,
     std::lock_guard<std::mutex> sl(state_mu_);
     tel_.app_state = "HALTED";
     tel_.error_msg = err;
+    ++telemetry_version_;
     running_.store(false, std::memory_order_release);
     return;
   }
@@ -627,6 +636,7 @@ void SessionController::run_hl_loop_(StartSessionRequest req,
     std::lock_guard<std::mutex> sl(state_mu_);
     tel_.app_state = "HALTED";
     tel_.error_msg = "preflight failed: " + detail;
+    ++telemetry_version_;
     running_.store(false, std::memory_order_release);
     return;
   }
@@ -669,6 +679,7 @@ void SessionController::run_hl_loop_(StartSessionRequest req,
                                      p.quantity, p.entry_price, p.mark_price, p.unrealized_pnl});
     }
     record_equity_point_(ticks_cnt, asnap.equity, primary_px);
+    ++telemetry_version_;
   };
 
   sync_tel(0, false, 0, 0, 0);
@@ -708,6 +719,7 @@ void SessionController::run_hl_loop_(StartSessionRequest req,
       break;
     }
 
+    bool batch_had_ticks = false;
     bus.wait_and_drain(
         [&](core::Event& ev) {
           if (halted) return;
@@ -830,7 +842,7 @@ void SessionController::run_hl_loop_(StartSessionRequest req,
                         }
                       }
                     }
-                    sync_tel(ticks_cnt, ws_up, feed.reconnects(), orders_sent, fills_cnt);
+                    batch_had_ticks = true;
                   }
                 }
               },
@@ -838,7 +850,19 @@ void SessionController::run_hl_loop_(StartSessionRequest req,
         },
         std::chrono::milliseconds(100));
 
+    if (batch_had_ticks) {
+      sync_tel(ticks_cnt, ws_up, feed.reconnects(), orders_sent, fills_cnt);
+    }
+
     const core::Nanos now_ns = clock.now_ns();
+    const core::Nanos silence_ms = (now_ns - last_tick_ns) / 1'000'000LL;
+    if (silence_ms >= cfg_.limits.ws_blind_mode_after_ms &&
+        sm.state() == app::AppState::Live) {
+      clean_reconciles = 0;
+      sm.transition(app::AppState::Blind);
+      push_event_("warn", "WS feed silent for " + std::to_string(silence_ms) + " ms -> BLIND");
+      sync_tel(ticks_cnt, ws_up, feed.reconnects(), orders_sent, fills_cnt);
+    }
     if (!shadow_eq && (need_reconcile || (now_ns - last_rec_ns) >= 10'000'000'000LL)) {
       need_reconcile = false;
       last_rec_ns = now_ns;
@@ -876,8 +900,7 @@ void SessionController::run_hl_loop_(StartSessionRequest req,
 }
 #endif
 
-nlohmann::json SessionController::status_json() const {
-  std::lock_guard<std::mutex> sl(state_mu_);
+nlohmann::json SessionController::build_status_json_locked_(bool is_running) const {
   nlohmann::json pos_arr = nlohmann::json::array();
   for (const auto& p : tel_.open_positions) {
     pos_arr.push_back({
@@ -903,7 +926,7 @@ nlohmann::json SessionController::status_json() const {
   }
   return {
       {"ok", true},
-      {"running", running_.load(std::memory_order_acquire)},
+      {"running", is_running},
       {"mode", tel_.mode},
       {"strategy", tel_.strategy},
       {"asset", tel_.asset},
@@ -937,6 +960,22 @@ nlohmann::json SessionController::status_json() const {
       {"equity_history", std::move(hist)},
       {"recent_events", std::move(evs)},
   };
+}
+
+nlohmann::json SessionController::status_json() const {
+  std::lock_guard<std::mutex> sl(state_mu_);
+  return build_status_json_locked_(running_.load(std::memory_order_acquire));
+}
+
+std::string SessionController::status_json_string() const {
+  std::lock_guard<std::mutex> sl(state_mu_);
+  const bool cur_running = running_.load(std::memory_order_acquire);
+  if (cached_status_version_ != telemetry_version_ || cached_status_running_ != cur_running) {
+    cached_status_json_ = build_status_json_locked_(cur_running).dump();
+    cached_status_version_ = telemetry_version_;
+    cached_status_running_ = cur_running;
+  }
+  return cached_status_json_;
 }
 
 nlohmann::json SessionController::strategies_json() const {
@@ -1028,7 +1067,7 @@ HttpReply SessionController::handle_request(const HttpRequest& req,
     return HttpReply::html(200, std::string(dashboard_html));
   }
   if (req.method == "GET" && req.path == "/api/status") {
-    return HttpReply::json(200, status_json().dump());
+    return HttpReply::json(200, status_json_string());
   }
   if (req.method == "GET" && req.path == "/api/strategies") {
     return HttpReply::json(200, strategies_json().dump());
@@ -1068,15 +1107,15 @@ HttpReply SessionController::handle_request(const HttpRequest& req,
       const int code = (res.error().code == core::Error::Code::StateError) ? 403 : 400;
       return HttpReply::error(code, res.error().message);
     }
-    return HttpReply::json(200, status_json().dump());
+    return HttpReply::json(200, status_json_string());
   }
   if (req.method == "POST" && req.path == "/api/stop") {
     stop_session();
-    return HttpReply::json(200, status_json().dump());
+    return HttpReply::json(200, status_json_string());
   }
   if (req.method == "POST" && req.path == "/api/kill") {
     kill_and_flatten("ui_emergency_kill");
-    return HttpReply::json(200, status_json().dump());
+    return HttpReply::json(200, status_json_string());
   }
   return HttpReply::error(404, "route not found: " + req.path);
 }
