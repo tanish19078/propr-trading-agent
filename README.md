@@ -15,7 +15,7 @@ MarketTicks -> Strategy -> RiskEngine -> HMAC-SHA256 OrderCommandV1 -> OrderMana
 ### Core Guarantees (`quicktrade_core`, zero network dependencies)
 - **Fixed-point arithmetic (`int64_t` / `__int128`)**: micro-USDC (`1e-6`) money/prices and nano-base (`1e-9`) quantities with fast 64-bit `core::notional()` and exact `__int128` fallback — zero floating-point drift on PnL, sizing, or equity.
 - **Single equity formula**: `equity = balance + total_unrealized_pnl + isolated_position_margin`.
-- **Survival-first portfolio risk core**: `StateMachine` (`STARTING -> RECONCILING -> LIVE <-> BLIND -> FLATTENING -> HALTED`), equal-dollar `RiskEngine`-owned dynamic sizing (`quantity_nano: 0`) with fee/slippage-aware headroom `SizingPolicy` (`round_trip_cost_bps`) and linear drawdown throttling (`drawdown_throttle_start_bps` -> `drawdown_min_scale_bps`), aggregate mark-to-stop **Portfolio Open Heat** cap (`max_portfolio_open_risk_bps`), concurrent position cap (`max_open_positions`), consecutive-loss cooldown (`loss_streak_trigger` / `loss_streak_cooldown_s`), total-exposure `LeverageCap`, single-position-per-asset guard, dual-bucket `RateLimiter` (`normal` vs `reserved`), `KillSwitch`, zero-heap SHA-NI key-cached HMAC signing (`sign_in_place`), and batched prepared-statement SQLite WAL `Journal`.
+- **Survival-first portfolio risk core**: `StateMachine` (`STARTING -> RECONCILING -> LIVE <-> BLIND -> FLATTENING -> HALTED`), equal-dollar `RiskEngine`-owned dynamic sizing (`quantity_nano: 0`) with fee/slippage-aware headroom `SizingPolicy` (`round_trip_cost_bps`) and linear drawdown throttling (`drawdown_throttle_start_bps` -> `drawdown_min_scale_bps`), aggregate mark-to-stop **Portfolio Open Heat** cap (`max_portfolio_open_risk_bps`), concurrent position cap (`max_open_positions`), consecutive-loss cooldown (`loss_streak_trigger` / `loss_streak_cooldown_s`), reusable fixed-point `TrailingStopTracker`, total-exposure `LeverageCap`, single-position-per-asset guard, dual-bucket `RateLimiter` (`normal` vs `reserved`), `KillSwitch`, zero-heap SHA-NI key-cached HMAC signing (`sign_in_place`), and crash-recoverable SQLite WAL `Journal` (`reconstruct_state`, HWM / UTC daily-baseline / loss-streak / trailing-stop persistence, and `OrderManager::reconcile_unresolved`).
 - **Unified perp simulator & walk-forward backtester**: `ExchangeSimulator` and `SimRunner` model multi-asset interleaved portfolios (`--assets BTC,ETH,SOL`), periodic perpetual funding accrual (`funding_rate_ppm` / `funding_interval_s`), conservative stop-loss / take-profit brackets, monotonic fee-covered breakeven promotion (`1.2R`) + monotonic trailing stops (`1.2R`), Welford per-trade Sharpe/Sortino metrics, chronological `K`-fold walk-forward validation (`--walk-forward K`), multi-strategy ranking (`--compare-all`), and adversarial fault injection (`429`, partial fills, dropped/duplicated/stale snapshots, fill latency).
 
 ## Repository Structure
@@ -56,7 +56,7 @@ All strategies run over an O(1) prefix-sum mirrored `PriceRing` with exact `__in
 
 ## Benchmarks
 
-Measured with `./build/apps/agent/quicktrade_agent --bench` (Release `-O3 -march=native` + LTO, full RiskEngine + HMAC + SQLite WAL + ExchangeSimulator pipeline; **105/105 CTest passing**):
+Measured with `./build/apps/agent/quicktrade_agent --bench` (Release `-O3 -march=native` + LTO, full RiskEngine + HMAC + SQLite WAL + ExchangeSimulator pipeline; **109/109 CTest passing**):
 
 | Benchmark | Measured |
 |---|---|
@@ -142,8 +142,8 @@ Launch the embedded local web dashboard (zero npm/Node/Python build steps, loopb
 
 `quicktrade_hyperliquid` implements `exec::OrderExecutor` directly against Hyperliquid's L1 Exchange API:
 - **Zero-trust cryptography**: pure C++20 Ethereum Keccak-256 (`0x01` domain pad), deterministic MessagePack serialization matching `hyperliquid-python-sdk` key order, EIP-712 Phantom Agent signing (`chainId=1337`, `source="b"` testnet / `"a"` mainnet), RFC 6979 + EIP-2 low-S secp256k1 signatures, and `OPENSSL_cleanse` key zeroing on destruction.
-- **Persistent HTTP/2 + RFC 6455 TLS WebSocket**: `CurlHttpTransport` reuses TLS/HTTP2 sessions for `/info` & `/exchange`, while `HyperliquidWsFeed` streams real-time `allMids` ticks and live `userFills` directly into `core::EventBus::wait_and_drain()` over `OpenSSL::SSL` (with 25s heartbeats, `isSnapshot` filtering, `tid` deduplication, exponential-backoff reconnect, and instant `LIVE -> BLIND` protection on drop).
-- **Exact wire precision, atomic brackets & startup orphan sweep**: resolves asset IDs and `szDecimals` dynamically from `/info` `meta`, enforces `<= 5` significant figures & `<= 6 - szDecimals` decimals in pure integer math, truncates sizes down to never exceed risk limits, submits entry + SL + TP atomically via `grouping="normalTpsl"`, detects/sweeps orphan resting orders during `RECONCILING` when flat, and fetches real historical OHLCV candles via read-only `candleSnapshot` (`--hl-fetch-candles`).
+- **Persistent HTTP/2 + 3-channel RFC 6455 TLS WebSocket**: `CurlHttpTransport` reuses TLS/HTTP2 sessions for `/info` & `/exchange`, while `HyperliquidWsFeed` streams real-time `allMids` ticks, live `userFills`, and `orderUpdates` (`OrderUpdateV1`) directly into `core::EventBus::wait_and_drain()` over `OpenSSL::SSL` (with 25s heartbeats, `isSnapshot` filtering, `tid` deduplication, exponential-backoff reconnect, and instant `LIVE -> BLIND` protection on drop).
+- **Exact wire precision, atomic brackets, live trailing stops & crash recovery**: resolves asset IDs and `szDecimals` dynamically from `/info` `meta`, enforces `<= 5` significant figures & `<= 6 - szDecimals` decimals in pure integer math, truncates sizes down to never exceed risk limits, submits entry + SL + TP atomically via `grouping="normalTpsl"`, atomically amends live on-exchange stops via L1 `modify` (`amend_stop_loss` with `frontendOpenOrders` reconciliation and `positionTpsl` fallback), sweeps orphan resting orders during `RECONCILING` when flat, recovers HWM / daily baseline / loss-streak / trailing watermarks from SQLite WAL on restart, and fetches real historical OHLCV candles via read-only `candleSnapshot` (`--hl-fetch-candles`).
 - **Hard mainnet guard**: defaults to **Testnet** (`https://api.hyperliquid-testnet.xyz` / `wss://api.hyperliquid-testnet.xyz/ws`) and refuses **Mainnet** unless BOTH `--mainnet` AND `--i-understand-mainnet` (or `QUICKTRADE_ALLOW_MAINNET=1`) are supplied.
 
 ```bash
@@ -186,6 +186,7 @@ export HYPERLIQUID_PRIVATE_KEY="0x..."
 | `--strategy NAME` | config default | Override strategy (`adaptive`, `momentum`, `range_mr`, `donchian`, `ma_cross`) |
 | `--params PATH` | config default | Override strategy YAML params file |
 | `--journal PATH` | `:memory:` / config | SQLite WAL journal path |
+| `--journal-report PATH` | — | Audit a SQLite WAL journal (HWM, UTC daily baseline, trades, loss streak, trailing stops) |
 | `--ticks N` / `--seed S` | `2000` / `42` | Synthetic tick count and RNG seed for `--sim` |
 | `--gen-sample N OUT.csv` | — | Write deterministic synthetic CSV ticks |
 

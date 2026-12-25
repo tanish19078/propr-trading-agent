@@ -35,7 +35,7 @@ Implemented once in `engine/src/account/account.cpp` (`Account::equity()`, `Acco
 
 ### 3. Single canonical schema (`schemas/v1.h`)
 All cross-module messages and `core::EventBus` events live in `engine/include/quicktrade/schemas/v1.h`:
-`TickV1`, `AccountSnapshotV1`, `IntentV1`, `OrderCommandV1`, `RiskDecisionV1`, `ExecutionReportV1`, `FillV1`, `PositionUpdateV1`, `KillSwitchTripV1`, `ReconcileDivergenceV1`, `DailyResetV1`, `WsStatusV1`.
+`TickV1`, `AccountSnapshotV1`, `IntentV1`, `OrderCommandV1`, `RiskDecisionV1`, `ExecutionReportV1`, `FillV1`, `PositionUpdateV1`, `KillSwitchTripV1`, `ReconcileDivergenceV1`, `DailyResetV1`, `WsStatusV1`, `OrderUpdateV1`.
 Never reorder fields in `engine/src/schemas/sign.cpp::format_canonical` without bumping `kVersion`.
 
 ### 4. Dataflow
@@ -89,7 +89,8 @@ any -> HALTED
 - Stop-loss must lie strictly on the loss side of entry (`stop < entry` for longs, `stop > entry` for shorts).
 - Single position per asset by default (`allow_position_stacking = false`).
 - Leverage cap checks total portfolio exposure + new order notional.
-- Monotonic breakeven promotion (`breakeven_trigger_r_bps`, default `12000` = `1.2R` in `config/runtime.yaml`) and monotonic trailing stop (`trail_distance_r_bps`, default `12000` = `1.2R`) update only after conservative stop/TP evaluation and never widen stops.
+- Monotonic breakeven promotion (`breakeven_trigger_r_bps`, default `12000` = `1.2R` in `config/runtime.yaml`) and monotonic trailing stop (`trail_distance_r_bps`, default `12000` = `1.2R`) update only after conservative stop/TP evaluation and never widen stops; on live Hyperliquid, `risk::TrailingStopTracker` drives atomic L1 `modify` stop amendments (`amend_stop_loss`) and persists watermarks/SL OIDs in SQLite WAL `strategy_state`.
+- Crash recovery (`Journal::reconstruct_state` + `OrderManager::reconcile_unresolved`): restarts preserve HWM, same-UTC-day `daily_reset` baseline, active loss-streak cooldown, and trailing-stop watermarks from SQLite WAL, and cross-check unresolved commands against live venue open orders.
 - Perpetual futures funding rate accrual (`funding_rate_ppm` / `funding_interval_s`) in `ExchangeSimulator` computes exact integer funding payments (`+` longs pay shorts).
 - Floating-loss and daily-loss kill switches trip at 70% of headroom consumed.
 - Token bucket reserves dedicated capacity for emergency flattens (`normal` vs `reserved`).
