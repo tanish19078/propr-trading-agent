@@ -7,6 +7,107 @@
 
 namespace quicktrade::risk {
 
+StopTightenResult evaluate_stop_tightening(core::PositionSide side,
+                                           core::Price entry_price_micro,
+                                           core::Price initial_risk_px_micro,
+                                           core::Price current_stop_micro,
+                                           core::Price best_mark_micro,
+                                           bool breakeven_armed,
+                                           core::Price mark_micro,
+                                           const StopTightenParams& params) noexcept {
+  StopTightenResult res;
+  res.best_mark_micro = best_mark_micro;
+  res.stop_micro = current_stop_micro;
+  res.breakeven_armed = breakeven_armed;
+
+  if (mark_micro <= 0 || entry_price_micro <= 0 || initial_risk_px_micro <= 0) {
+    return res;
+  }
+  if (params.breakeven_trigger_r_bps <= 0 && params.trail_distance_r_bps <= 0) {
+    return res;
+  }
+
+  const bool is_long = (side == core::PositionSide::Long);
+  if (is_long) {
+    if (mark_micro > res.best_mark_micro) res.best_mark_micro = mark_micro;
+  } else {
+    if (res.best_mark_micro <= 0 || mark_micro < res.best_mark_micro) {
+      res.best_mark_micro = mark_micro;
+    }
+  }
+
+  const core::Price excursion =
+      is_long ? (res.best_mark_micro - entry_price_micro)
+              : (entry_price_micro - res.best_mark_micro);
+  if (excursion <= 0) return res;
+
+  core::Price desired = current_stop_micro;
+  bool be_triggered_now = false;
+  bool be_moved = false;
+  bool trail_moved = false;
+
+  if (params.breakeven_trigger_r_bps > 0 && !breakeven_armed) {
+    const core::Price trigger = static_cast<core::Price>(
+        (static_cast<__int128>(initial_risk_px_micro) * params.breakeven_trigger_r_bps) / 10000);
+    if (excursion >= trigger) {
+      res.breakeven_armed = true;
+      const core::Price cost_buf = static_cast<core::Price>(
+          (static_cast<__int128>(entry_price_micro) * std::max(0, params.round_trip_cost_bps)) /
+          10000);
+      core::Price be_stop =
+          is_long ? (entry_price_micro + cost_buf) : (entry_price_micro - cost_buf);
+      if (is_long && be_stop >= mark_micro) be_stop = entry_price_micro;
+      if (!is_long && be_stop <= mark_micro) be_stop = entry_price_micro;
+      const bool safe_be =
+          is_long ? (be_stop > 0 && be_stop < mark_micro) : (be_stop > mark_micro);
+      if (safe_be &&
+          (desired <= 0 || (is_long ? be_stop > desired : be_stop < desired))) {
+        desired = be_stop;
+        be_triggered_now = true;
+        be_moved = true;
+      }
+    }
+  }
+
+  const bool trail_ready =
+      params.trail_distance_r_bps > 0 &&
+      (params.breakeven_trigger_r_bps <= 0 || res.breakeven_armed);
+  if (trail_ready) {
+    const core::Price trail_dist = static_cast<core::Price>(
+        (static_cast<__int128>(initial_risk_px_micro) * params.trail_distance_r_bps) / 10000);
+    const core::Price cand =
+        is_long ? (res.best_mark_micro - trail_dist) : (res.best_mark_micro + trail_dist);
+    // Keep candidate strictly on the protective side of mark so it doesn't immediately market-fill.
+    const bool safe_side =
+        is_long ? (cand > 0 && cand < mark_micro) : (cand > mark_micro);
+    if (safe_side && (desired <= 0 || (is_long ? cand > desired : cand < desired))) {
+      desired = cand;
+      trail_moved = true;
+    }
+  }
+
+  if (desired <= 0 || desired == current_stop_micro) return res;
+  const bool strictly_tighter =
+      (current_stop_micro <= 0) ||
+      (is_long ? desired > current_stop_micro : desired < current_stop_micro);
+  if (!strictly_tighter) return res;
+
+  // Enforce minimum amendment step for trailing updates (breakeven promotion always fires immediately).
+  if (!be_triggered_now && current_stop_micro > 0 && params.min_amend_bps > 0) {
+    const core::Price step =
+        is_long ? (desired - current_stop_micro) : (current_stop_micro - desired);
+    const core::Price min_step = static_cast<core::Price>(
+        (static_cast<__int128>(mark_micro) * params.min_amend_bps) / 10000);
+    if (step < min_step) return res;
+  }
+
+  res.stop_micro = desired;
+  res.breakeven_moved = be_moved;
+  res.trail_moved = trail_moved;
+  res.changed = true;
+  return res;
+}
+
 void TrailingStopTracker::register_position(const std::string& asset_base,
                                             core::PositionSide side,
                                             core::Qty quantity_nano,
@@ -129,74 +230,18 @@ std::optional<core::Price> TrailingStopTracker::evaluate_mark(std::string_view a
     return std::nullopt;
   }
 
-  const bool is_long = (st.side == core::PositionSide::Long);
-  if (is_long) {
-    if (mark_micro > st.best_mark_micro) st.best_mark_micro = mark_micro;
-  } else {
-    if (st.best_mark_micro <= 0 || mark_micro < st.best_mark_micro) {
-      st.best_mark_micro = mark_micro;
-    }
-  }
-
-  const core::Price excursion =
-      is_long ? (st.best_mark_micro - st.entry_price_micro)
-              : (st.entry_price_micro - st.best_mark_micro);
-  if (excursion <= 0) return std::nullopt;
-
-  core::Price desired = st.current_stop_micro;
-  bool be_triggered_now = false;
-
-  if (cfg_.breakeven_trigger_r_bps > 0 && !st.breakeven_armed) {
-    const core::Price trigger = static_cast<core::Price>(
-        (static_cast<__int128>(st.initial_risk_px_micro) * cfg_.breakeven_trigger_r_bps) / 10000);
-    if (excursion >= trigger) {
-      const core::Price cost_buf = static_cast<core::Price>(
-          (static_cast<__int128>(st.entry_price_micro) * std::max(0, cfg_.round_trip_cost_bps)) /
-          10000);
-      core::Price be_stop =
-          is_long ? (st.entry_price_micro + cost_buf) : (st.entry_price_micro - cost_buf);
-      if (is_long && be_stop >= mark_micro) be_stop = st.entry_price_micro;
-      if (!is_long && be_stop <= mark_micro) be_stop = st.entry_price_micro;
-      if (be_stop > 0 &&
-          (desired <= 0 || (is_long ? be_stop > desired : be_stop < desired))) {
-        desired = be_stop;
-        be_triggered_now = true;
-      }
-    }
-  }
-
-  const bool trail_ready =
-      cfg_.trail_distance_r_bps > 0 &&
-      (cfg_.breakeven_trigger_r_bps <= 0 || st.breakeven_armed || be_triggered_now);
-  if (trail_ready) {
-    const core::Price trail_dist = static_cast<core::Price>(
-        (static_cast<__int128>(st.initial_risk_px_micro) * cfg_.trail_distance_r_bps) / 10000);
-    const core::Price cand =
-        is_long ? (st.best_mark_micro - trail_dist) : (st.best_mark_micro + trail_dist);
-    // Keep candidate strictly on the protective side of mark so it doesn't immediately market-fill.
-    const bool safe_side = is_long ? (cand > 0 && cand < mark_micro)
-                                   : (cand > mark_micro);
-    if (safe_side && (desired <= 0 || (is_long ? cand > desired : cand < desired))) {
-      desired = cand;
-    }
-  }
-
-  if (desired <= 0 || desired == st.current_stop_micro) return std::nullopt;
-  const bool strictly_tighter =
-      (st.current_stop_micro <= 0) ||
-      (is_long ? desired > st.current_stop_micro : desired < st.current_stop_micro);
-  if (!strictly_tighter) return std::nullopt;
-
-  // Enforce minimum amendment step for trailing updates (breakeven promotion always fires immediately).
-  if (!be_triggered_now && st.current_stop_micro > 0 && cfg_.min_amend_bps > 0) {
-    const core::Price step = is_long ? (desired - st.current_stop_micro)
-                                     : (st.current_stop_micro - desired);
-    const core::Price min_step = static_cast<core::Price>(
-        (static_cast<__int128>(mark_micro) * cfg_.min_amend_bps) / 10000);
-    if (step < min_step) return std::nullopt;
-  }
-
-  return desired;
+  const StopTightenParams params{
+      .breakeven_trigger_r_bps = cfg_.breakeven_trigger_r_bps,
+      .trail_distance_r_bps = cfg_.trail_distance_r_bps,
+      .round_trip_cost_bps = cfg_.round_trip_cost_bps,
+      .min_amend_bps = cfg_.min_amend_bps,
+  };
+  const auto res = evaluate_stop_tightening(
+      st.side, st.entry_price_micro, st.initial_risk_px_micro, st.current_stop_micro,
+      st.best_mark_micro, st.breakeven_armed, mark_micro, params);
+  st.best_mark_micro = res.best_mark_micro;
+  if (!res.changed) return std::nullopt;
+  return res.stop_micro;
 }
 
 std::optional<TrailingStopTracker::TrackState> TrailingStopTracker::get(

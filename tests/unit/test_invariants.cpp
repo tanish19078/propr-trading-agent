@@ -10,6 +10,8 @@
 #include "quicktrade/app/state_machine.h"
 #include "quicktrade/core/ulid.h"
 #include "quicktrade/risk/sizing_policy.h"
+#include "quicktrade/risk/trailing_stop.h"
+#include "quicktrade/sim/exchange_simulator.h"
 #include "quicktrade/strategy/market_snapshot.h"
 
 using quicktrade::account::Account;
@@ -40,12 +42,77 @@ TEST(Invariants, AnyZeroInputClampsToZero) {
   std::mt19937_64 rng(7);
   SizingPolicy p;
   for (int i = 0; i < 1000; ++i) {
-    const Money eq = static_cast<Money>(rng() % usdc(1000));
-    const Money daily = static_cast<Money>(rng() % usdc(1000));
-    const Money overall = static_cast<Money>(rng() % usdc(1000));
-    if (eq == 0) { ASSERT_EQ(p.max_risk(eq, daily, overall), 0); }
-    if (daily == 0) { ASSERT_EQ(p.max_risk(eq, daily, overall), 0); }
-    if (overall == 0) { ASSERT_EQ(p.max_risk(eq, daily, overall), 0); }
+    const Money eq = static_cast<Money>(rng() % usdc(10000) + 1);
+    const Money daily = static_cast<Money>(rng() % usdc(10000) + 1);
+    const Money overall = static_cast<Money>(rng() % usdc(10000) + 1);
+    ASSERT_EQ(p.max_risk(0, daily, overall), 0);
+    ASSERT_EQ(p.max_risk(eq, 0, overall), 0);
+    ASSERT_EQ(p.max_risk(eq, daily, 0), 0);
+    ASSERT_EQ(p.max_risk(-eq, daily, overall), 0);
+    ASSERT_EQ(p.max_risk(eq, -daily, overall), 0);
+    ASSERT_EQ(p.max_risk(eq, daily, -overall), 0);
+  }
+}
+
+TEST(Invariants, TrailingStopTrackerAndCanonicalEvaluatorMatchBitExact) {
+  using quicktrade::core::PositionSide;
+  using quicktrade::core::Price;
+  using quicktrade::risk::StopTightenParams;
+  using quicktrade::risk::TrailingStopTracker;
+
+  const StopTightenParams params{
+      .breakeven_trigger_r_bps = 12000,
+      .trail_distance_r_bps = 12000,
+      .round_trip_cost_bps = 26,
+      .min_amend_bps = 0,
+  };
+
+  for (const PositionSide side : {PositionSide::Long, PositionSide::Short}) {
+    const bool is_long = (side == PositionSide::Long);
+    const Price entry = 60'000LL * quicktrade::core::kMicroPerUnit;
+    const Price init_stop = (is_long ? 59'000LL : 61'000LL) * quicktrade::core::kMicroPerUnit;
+    const Price init_risk = 1'000LL * quicktrade::core::kMicroPerUnit;
+
+    TrailingStopTracker tracker({
+        .breakeven_trigger_r_bps = params.breakeven_trigger_r_bps,
+        .trail_distance_r_bps = params.trail_distance_r_bps,
+        .round_trip_cost_bps = params.round_trip_cost_bps,
+        .min_amend_bps = 0,
+    });
+    tracker.register_position("BTC", side, 10'000'000LL, entry, init_stop);
+
+    Price cur_stop = init_stop;
+    Price best_mark = entry;
+    bool be_armed = false;
+
+    const std::vector<double> offsets = {
+        200.0, 1199.0, 1200.0, 1500.0, 2600.0, 2100.0, 3200.0, 2900.0};
+    for (double off : offsets) {
+      const Price mark = entry + static_cast<Price>((is_long ? off : -off) *
+                                                    quicktrade::core::kMicroPerUnit);
+      const auto sim_res = quicktrade::risk::evaluate_stop_tightening(
+          side, entry, init_risk, cur_stop, best_mark, be_armed, mark, params);
+      best_mark = sim_res.best_mark_micro;
+      be_armed = sim_res.breakeven_armed;
+      if (sim_res.changed) cur_stop = sim_res.stop_micro;
+
+      const auto live_prop = tracker.evaluate_mark("BTC", mark);
+      ASSERT_EQ(live_prop.has_value(), sim_res.changed) << "off=" << off;
+      if (live_prop.has_value()) {
+        ASSERT_EQ(*live_prop, sim_res.stop_micro) << "off=" << off;
+        tracker.confirm_stop_amended("BTC", *live_prop);
+      }
+      const auto st = tracker.get("BTC");
+      ASSERT_TRUE(st.has_value());
+      ASSERT_EQ(st->current_stop_micro, cur_stop);
+      ASSERT_EQ(st->best_mark_micro, best_mark);
+      // Protective-side invariant: stop never crosses mark.
+      if (is_long) {
+        ASSERT_LT(st->current_stop_micro, mark);
+      } else {
+        ASSERT_GT(st->current_stop_micro, mark);
+      }
+    }
   }
 }
 

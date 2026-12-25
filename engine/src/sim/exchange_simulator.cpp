@@ -1,4 +1,5 @@
 #include "quicktrade/sim/exchange_simulator.h"
+#include "quicktrade/risk/trailing_stop.h"
 
 #include <algorithm>
 
@@ -175,49 +176,27 @@ void ExchangeSimulator::check_brackets_holding_(Holding& h, const std::string& a
     return;
   }
 
-  // 2. Monotonic breakeven promotion & trailing stop ratchet (never widens stop).
+  // 2. Monotonic breakeven promotion & trailing stop ratchet (canonical shared evaluator).
   if (h.initial_risk_px <= 0 ||
       (cfg_.breakeven_trigger_r_bps <= 0 && cfg_.trail_distance_r_bps <= 0)) {
     return;
   }
 
-  if (is_long) {
-    if (mark > h.best_mark) h.best_mark = mark;
-  } else {
-    if (mark < h.best_mark || h.best_mark <= 0) h.best_mark = mark;
-  }
-
-  const core::Price excursion =
-      is_long ? (h.best_mark - h.avg_entry) : (h.avg_entry - h.best_mark);
-
-  if (cfg_.breakeven_trigger_r_bps > 0 && !h.breakeven_armed) {
-    const core::Price trigger = static_cast<core::Price>(
-        (static_cast<__int128>(h.initial_risk_px) * cfg_.breakeven_trigger_r_bps) / 10000);
-    if (excursion >= trigger) {
-      const int rt_bps = 2 * (cfg_.taker_fee_bps + cfg_.slippage_bps);
-      const core::Price cost_buf = static_cast<core::Price>(
-          (static_cast<__int128>(h.avg_entry) * rt_bps) / 10000);
-      core::Price be_stop = is_long ? (h.avg_entry + cost_buf) : (h.avg_entry - cost_buf);
-      if (is_long && be_stop > mark) be_stop = h.avg_entry;
-      if (!is_long && be_stop < mark) be_stop = h.avg_entry;
-      if (be_stop > 0 && (!h.stop || (is_long ? be_stop > *h.stop : be_stop < *h.stop))) {
-        h.stop = be_stop;
-        ++breakeven_moves_;
-      }
-      h.breakeven_armed = true;
-    }
-  }
-
-  if (cfg_.trail_distance_r_bps > 0 &&
-      (cfg_.breakeven_trigger_r_bps <= 0 || h.breakeven_armed)) {
-    const core::Price trail_dist = static_cast<core::Price>(
-        (static_cast<__int128>(h.initial_risk_px) * cfg_.trail_distance_r_bps) / 10000);
-    const core::Price cand =
-        is_long ? (h.best_mark - trail_dist) : (h.best_mark + trail_dist);
-    if (cand > 0 && (!h.stop || (is_long ? cand > *h.stop : cand < *h.stop))) {
-      h.stop = cand;
-      ++trail_updates_;
-    }
+  const risk::StopTightenParams params{
+      .breakeven_trigger_r_bps = cfg_.breakeven_trigger_r_bps,
+      .trail_distance_r_bps = cfg_.trail_distance_r_bps,
+      .round_trip_cost_bps = 2 * (cfg_.taker_fee_bps + cfg_.slippage_bps),
+      .min_amend_bps = 0,
+  };
+  const auto res = risk::evaluate_stop_tightening(
+      h.side, h.avg_entry, h.initial_risk_px, h.stop.value_or(0), h.best_mark,
+      h.breakeven_armed, mark, params);
+  h.best_mark = res.best_mark_micro;
+  h.breakeven_armed = res.breakeven_armed;
+  if (res.changed) {
+    h.stop = res.stop_micro;
+    if (res.breakeven_moved) ++breakeven_moves_;
+    if (res.trail_moved) ++trail_updates_;
   }
 }
 

@@ -11,10 +11,38 @@
 
 namespace quicktrade::risk {
 
+struct StopTightenParams {
+  int breakeven_trigger_r_bps{12000};  // 12000 = 1.2R favorable move -> fee-covered breakeven
+  int trail_distance_r_bps{12000};     // 12000 = 1.2R trail behind peak excursion
+  int round_trip_cost_bps{26};         // fee + slippage buffer added to breakeven stop
+  int min_amend_bps{0};                // 0 for sim (immediate), >0 for live venue rate-limit guard
+};
+
+struct StopTightenResult {
+  core::Price best_mark_micro{0};
+  core::Price stop_micro{0};
+  bool breakeven_armed{false};
+  bool breakeven_moved{false};
+  bool trail_moved{false};
+  bool changed{false};
+};
+
+// Single canonical pure integer breakeven + monotonic trailing-stop evaluator shared by
+// ExchangeSimulator (sim/backtest) and TrailingStopTracker (live venue stop amendment).
+// Never widens stops and keeps every proposed stop strictly on the protective side of mark.
+StopTightenResult evaluate_stop_tightening(core::PositionSide side,
+                                           core::Price entry_price_micro,
+                                           core::Price initial_risk_px_micro,
+                                           core::Price current_stop_micro,
+                                           core::Price best_mark_micro,
+                                           bool breakeven_armed,
+                                           core::Price mark_micro,
+                                           const StopTightenParams& params) noexcept;
+
 // Venue-agnostic monotonic breakeven promotion & trailing-stop manager for live sessions.
-// Mirrors ExchangeSimulator's exact fixed-point R-multiple math, adds a minimum amendment
-// step (`min_amend_bps`) to avoid exchange rate-limit churn, and serializes cleanly to
-// SQLite WAL `strategy_state` so watermarks and SL order IDs survive process restarts.
+// Delegates exact fixed-point R-multiple math to evaluate_stop_tightening(), adds a minimum
+// amendment step (`min_amend_bps`) to avoid exchange rate-limit churn, and serializes cleanly
+// to SQLite WAL `strategy_state` so watermarks and SL order IDs survive process restarts.
 class TrailingStopTracker {
  public:
   struct Config {
