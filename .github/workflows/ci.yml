@@ -77,7 +77,7 @@ jobs:
             build/tests/test_control_server; do
             test -x "${bin}" || { echo "Missing required test binary: ${bin}" >&2; exit 1; }
           done
-          ctest --test-dir build --parallel "$(nproc)" --output-on-failure --no-tests=error
+          ctest --test-dir build --parallel "$(nproc)" --timeout 60 --output-on-failure --no-tests=error
 
       - name: Recurring-failure invariant evals
         run: ./evals/run_evals.sh --self-test

@@ -220,10 +220,12 @@ class SimulatedHyperliquidVenue final : public HttpTransport, public WsTransport
   int fail_all_mids_remaining{0};
   int all_mids_calls{0};
   int clearinghouse_calls{0};
+  std::atomic<int> clearinghouse_calls_atomic{0};
   int frontend_open_orders_calls{0};
 
   // Recorded /exchange actions.
   std::vector<RecordedExchangeAction> exchange_actions;
+  std::function<void(const std::string& action_type)> on_exchange_post;
   std::string last_sl_cloid;
   std::uint64_t last_sl_oid{0};
   std::uint64_t last_entry_oid{0};
@@ -259,6 +261,7 @@ class SimulatedHyperliquidVenue final : public HttpTransport, public WsTransport
       }
       if (type == "clearinghouseState") {
         ++clearinghouse_calls;
+        clearinghouse_calls_atomic.fetch_add(1, std::memory_order_release);
         nlohmann::json ap = nlohmann::json::array();
         for (const auto& p : positions) {
           ap.push_back({{"position",
@@ -364,6 +367,7 @@ class SimulatedHyperliquidVenue final : public HttpTransport, public WsTransport
             statuses.push_back({{"resting", {{"oid", oid}}}});
           }
         }
+        if (on_exchange_post) on_exchange_post(atype);
         cv.notify_all();
         return {200,
                 nlohmann::json{{"status", "ok"},
@@ -498,24 +502,27 @@ TEST(HyperliquidSessionReplayTest, StartupWalCrashRecoveryAndOrphanOrderSweep) {
   constexpr core::Nanos kEarlierNs = 1'798'192'800LL * 1'000'000'000LL;
   constexpr core::Nanos kBootNs = kEarlierNs + 3600LL * 1'000'000'000LL;
 
+  const std::string live_ulid = "01JABCDEFGHJKMNPQRSTVWXYZ1";
+  const std::string live_cloid = cloid_from_id(live_ulid);
   {
     persist::Journal seed(db.path);
     seed.write_snapshot({kEarlierNs, core::usdc(10150), 0, 0, core::usdc(10150),
                          core::usdc(10200), "daily_reset"});
     seed.record_trade_outcome({"BTC", "long", -core::usdc(25), core::usdc(1), "sl", kEarlierNs + 1000});
     seed.record_trade_outcome({"BTC", "long", -core::usdc(25), core::usdc(1), "sl", kEarlierNs + 2000});
-    seed.write_intent({"INTENT_LIVE", "group_live", R"({"entry":"0xdeadbeef"})", "pending",
+    seed.write_intent({"INTENT_LIVE", "group_live",
+                       R"({"entry":")" + live_ulid + R"("})", "pending",
                        kEarlierNs + 3000, std::nullopt});
-    seed.write_intent({"INTENT_STALE", "group_stale", R"({"entry":"0x1111"})", "pending",
-                       kEarlierNs + 4000, std::nullopt});
+    seed.write_intent({"INTENT_STALE", "group_stale", R"({"entry":"01JSTALEORDERID00000000000"})",
+                       "pending", kEarlierNs + 4000, std::nullopt});
   }
 
   AtomicFakeClock clock{kBootNs};
   SimulatedHyperliquidVenue venue;
-  // Flat clearinghouse (0 positions) + 1 orphan open order matching INTENT_LIVE's cloid.
+  // Flat clearinghouse (0 positions) + 1 orphan open order carrying Hyperliquid's Keccak cloid.
   venue.account_value = "10000.0";
   venue.open_orders.push_back(
-      {"BTC", 8888, "0xdeadbeef", "A", true, true, "Stop Market", "59000.0", "58410.0", "0.01"});
+      {"BTC", 8888, live_cloid, "A", true, true, "Stop Market", "59000.0", "58410.0", "0.01"});
 
   std::atomic<bool> stop_req{false};
   std::atomic<bool> kill_req{false};
@@ -589,14 +596,7 @@ TEST(HyperliquidSessionReplayTest, FullTradeLifecycleEntryTrailingStopAmendAndWa
        R"({"channel":"allMids","data":{"mids":{"BTC":"60000.0"}}})", ""},
   });
   // Step 2: Once order POST hits /exchange, emit WS orderUpdates (binding SL oid) + userFills
-  // with the SAME entry oid (proving fills are NOT double-counted!).
-  venue.ws_steps.push_back({
-      [&] { return venue.last_sl_oid > 0 && venue.last_entry_oid > 0; },
-      [&] { clock.advance(100'000'000LL); },
-      {WsPollResult::Status::Message, "", ""},
-  });
-  // Populate dynamic JSON for step 2 on-the-fly via a custom before_emit wrapper:
-  venue.ws_steps.pop_back();
+  // with the SAME entry oid (proving fills are NOT double-counted, even across split fills!).
   venue.ws_steps.push_back({
       [&] { return venue.last_sl_oid > 0 && venue.last_entry_oid > 0; },
       [&] {
@@ -606,8 +606,9 @@ TEST(HyperliquidSessionReplayTest, FullTradeLifecycleEntryTrailingStopAmendAndWa
             std::to_string(venue.last_sl_oid) + R"(,"timestamp":1798196401000,"reduceOnly":true,"cloid":")" +
             venue.last_sl_cloid + R"("},"status":"open","statusTimestamp":1798196401100}]})";
         const std::string uf =
-            R"({"channel":"userFills","data":{"isSnapshot":false,"fills":[{"coin":"BTC","px":"60000.0","sz":"0.01","side":"B","time":1798196401000,"oid":)" +
-            std::to_string(venue.last_entry_oid) + R"(,"tid":9001,"fee":"0.24"}]}})";
+            R"({"channel":"userFills","data":{"isSnapshot":false,"fills":[{"coin":"BTC","px":"60000.0","sz":"0.005","side":"B","time":1798196401000,"oid":)" +
+            std::to_string(venue.last_entry_oid) + R"(,"tid":9001,"fee":"0.12"},{"coin":"BTC","px":"60000.0","sz":"0.005","side":"B","time":1798196401001,"oid":)" +
+            std::to_string(venue.last_entry_oid) + R"(,"tid":9002,"fee":"0.12"}]}})";
         // Push step 3+ right behind these two frames in order.
         std::deque<SimulatedHyperliquidVenue::ScriptedWsStep> rest = std::move(venue.ws_steps);
         venue.ws_steps.clear();
@@ -661,15 +662,14 @@ TEST(HyperliquidSessionReplayTest, FullTradeLifecycleEntryTrailingStopAmendAndWa
     ticks_observed.store(static_cast<int>(s.ticks), std::memory_order_release);
   };
 
-  OneShotLongStrategy* strat_ptr = nullptr;
+  bool strategy_created = false;
   HyperliquidSession session(make_test_runtime_cfg(), scfg, std::move(*signer), venue, &venue,
                              clock, std::move(cbs));
   session.set_strategy_factory([&](std::string_view, std::string_view, std::string_view asset) {
-    auto p = std::make_unique<OneShotLongStrategy>(
+    strategy_created = true;
+    return std::make_unique<OneShotLongStrategy>(
         std::string(asset), 1'000LL * core::kMicroPerUnit, 6'000LL * core::kMicroPerUnit,
         10'000'000LL);
-    strat_ptr = p.get();
-    return p;
   });
 
   const auto summary = session.run(stop_req, kill_req);
@@ -680,7 +680,7 @@ TEST(HyperliquidSessionReplayTest, FullTradeLifecycleEntryTrailingStopAmendAndWa
   EXPECT_EQ(summary.stops_amended, 2) << "1 breakeven promotion + 1 trailing stop ratchet";
   EXPECT_EQ(summary.final_state, app::AppState::Live);
   EXPECT_GE(ticks_observed.load(std::memory_order_acquire), 4);
-  ASSERT_NE(strat_ptr, nullptr);
+  EXPECT_TRUE(strategy_created);
 
   // Verify the 2 /exchange modify actions tightened strictly from $60,156 -> $61,300
   // and carry valid EIP-712 signatures recoverable to kTestAddress.
@@ -745,32 +745,45 @@ TEST(HyperliquidSessionReplayTest, WsDisconnectAndSilenceBlindModeBlocksEntriesA
   std::atomic<bool> stop_req{false};
   std::atomic<bool> kill_req{false};
   std::atomic<bool> saw_blind{false};
+  std::atomic<bool> tick1_drained{false};
+  std::atomic<bool> tick2_drained{false};
   std::atomic<bool> saw_recovered{false};
-  std::atomic<int> blind_reconciles{0};
+  std::atomic<bool> in_silence_phase{false};
+  std::atomic<int> ch_after_tick1{0};
+  std::atomic<int> ch_at_silence_start{0};
 
-  // Phase 1: Drop WS right after connect -> LIVE -> BLIND (no orders placed while BLIND!).
+  // Phase 1: Drop WS right after connect -> LIVE -> BLIND (blocks entries!).
   venue.ws_steps.push_back({
       nullptr,
       [&] { clock.advance(500'000'000LL); },
       {WsPollResult::Status::Closed, "", "simulated ws drop"},
   });
-  // Phase 2: After reconnect, emit fresh ticks & advance clock past 2 blind-mode reconciles (2s).
+  // Phase 2a: After BLIND is observed AND WS has reconnected, emit live tick #1 (no clock jump race).
   venue.ws_steps.push_back({
-      [&] { return venue.ws_connect_count >= 2; },
-      [&] { clock.advance(1'000'000'000LL); },
+      [&] { return saw_blind.load(std::memory_order_acquire) && venue.ws_connect_count >= 2; },
+      nullptr,
       {WsPollResult::Status::Message,
        R"({"channel":"allMids","data":{"mids":{"BTC":"60000.0"}}})", ""},
   });
+  // Phase 2b: Strictly after tick #1 drained AND post-tick reconcile #1 completed
+  // (guaranteed consecutive_clean_reconciles == 1), emit tick #2 (clock advances on session thread).
   venue.ws_steps.push_back({
-      [&] { return venue.clearinghouse_calls >= 2; },
-      [&] { clock.advance(2'500'000'000LL); },
+      [&] {
+        return tick1_drained.load(std::memory_order_acquire) &&
+               venue.clearinghouse_calls >= ch_after_tick1.load(std::memory_order_acquire) + 1;
+      },
+      nullptr,
       {WsPollResult::Status::Message,
        R"({"channel":"allMids","data":{"mids":{"BTC":"60010.0"}}})", ""},
   });
-  // Phase 3: Once recovered to LIVE, advance clock > 5000ms with NO ticks -> silence BLIND!
+  // Phase 3: Once recovered to LIVE, advance clock > 5000ms with ZERO ticks -> silence BLIND!
   venue.ws_steps.push_back({
       [&] { return saw_recovered.load(std::memory_order_acquire); },
-      [&] { clock.advance(6'000'000'000LL); },
+      [&] {
+        ch_at_silence_start.store(venue.clearinghouse_calls, std::memory_order_release);
+        in_silence_phase.store(true, std::memory_order_release);
+        clock.advance(6'000'000'000LL);
+      },
       {WsPollResult::Status::Message, R"({"channel":"pong"})", ""},
   });
 
@@ -785,23 +798,42 @@ TEST(HyperliquidSessionReplayTest, WsDisconnectAndSilenceBlindModeBlocksEntriesA
     if (s.app_state == app::AppState::Blind) {
       if (!saw_blind.load(std::memory_order_acquire)) {
         saw_blind.store(true, std::memory_order_release);
-      } else if (saw_recovered.load(std::memory_order_acquire)) {
-        // Re-entered BLIND from WS silence -> verify reconcile does NOT flap back to LIVE!
-        const int n = blind_reconciles.fetch_add(1, std::memory_order_acq_rel) + 1;
-        if (n >= 2) {
+        venue.cv.notify_all();
+      }
+      if (s.ticks >= 1 && !tick1_drained.load(std::memory_order_acquire)) {
+        ch_after_tick1.store(venue.clearinghouse_calls_atomic.load(std::memory_order_acquire),
+                             std::memory_order_release);
+        tick1_drained.store(true, std::memory_order_release);
+        // Advance clock on the session thread by 2.1s (>= 2s reconcile, << 5s silence timeout)
+        // so post-tick reconcile #1 fires deterministically right after this batch.
+        clock.advance(2'100'000'000LL);
+        venue.cv.notify_all();
+      } else if (s.ticks >= 2 && !tick2_drained.load(std::memory_order_acquire)) {
+        tick2_drained.store(true, std::memory_order_release);
+        // Advance clock on the session thread by 2.1s (tick #2 just refreshed last_good_tick_ns)
+        // so post-tick reconcile #2 fires deterministically and recovers BLIND -> LIVE.
+        clock.advance(2'100'000'000LL);
+        venue.cv.notify_all();
+      } else if (in_silence_phase.load(std::memory_order_acquire)) {
+        // Drive 2 full post-silence reconciles and prove session stays BLIND without flapping.
+        const int post_silence_ch = venue.clearinghouse_calls_atomic.load(std::memory_order_acquire) -
+                                    ch_at_silence_start.load(std::memory_order_acquire);
+        if (post_silence_ch >= 2) {
           stop_req.store(true, std::memory_order_release);
         } else {
           clock.advance(2'500'000'000LL);
         }
       }
-    } else if (s.app_state == app::AppState::Live && saw_blind.load(std::memory_order_acquire)) {
+    } else if (s.app_state == app::AppState::Live && saw_blind.load(std::memory_order_acquire) &&
+               !saw_recovered.load(std::memory_order_acquire)) {
       saw_recovered.store(true, std::memory_order_release);
+      venue.cv.notify_all();
     }
   };
 
   HyperliquidSession session(make_test_runtime_cfg(), scfg, std::move(*signer), venue, &venue,
                              clock, std::move(cbs));
-  // Use a strategy that ONLY attempts to trade while we expect BLIND (by refusing after recovery).
+  // Strategy attempts to trade only before recovery (while BLIND) to verify BLIND blocks entries.
   session.set_strategy_factory([&](std::string_view, std::string_view, std::string_view asset) {
     return std::make_unique<OneShotLongStrategy>(
         std::string(asset), 1'000LL * core::kMicroPerUnit, 0, 10'000'000LL,
@@ -811,7 +843,7 @@ TEST(HyperliquidSessionReplayTest, WsDisconnectAndSilenceBlindModeBlocksEntriesA
   const auto summary = session.run(stop_req, kill_req);
   ASSERT_TRUE(summary.ok) << summary.error;
   EXPECT_GE(summary.blind_transitions, 2) << "1 from WS drop + 1 from WS silence";
-  EXPECT_GE(summary.blind_recoveries, 1) << "recovered after 2 clean reconciles with live ticks";
+  EXPECT_EQ(summary.blind_recoveries, 1) << "recovered once after 2 clean reconciles with live ticks";
   EXPECT_EQ(summary.intents_sent, 0) << "BLIND state must block all new strategy entries";
   EXPECT_EQ(summary.final_state, app::AppState::Blind)
       << "silent WS must stay BLIND and never flap back to LIVE";
@@ -823,6 +855,7 @@ TEST(HyperliquidSessionReplayTest, AdverseDrawdownTripsKillSwitchAndFlattensAtLi
   AtomicFakeClock clock{kBootNs};
   SimulatedHyperliquidVenue venue;
   // Boot with open 0.1 BTC long @ $60,000 and $10,000 equity.
+  // Deliberately keep REST venue.mids["BTC"] STALE at $60,000 so close() MUST use live WS mid!
   venue.account_value = "10000.0";
   venue.mids["BTC"] = "60000.0";
   venue.positions.push_back({"BTC", "0.1", "60000.0", "2000.0", "0.0"});
@@ -831,21 +864,19 @@ TEST(HyperliquidSessionReplayTest, AdverseDrawdownTripsKillSwitchAndFlattensAtLi
 
   std::atomic<bool> stop_req{false};
   std::atomic<bool> kill_req{false};
+  std::atomic<int> ticks_seen{0};
 
   // Step 1: Stream live WS allMids moving BTC +8% to $64,800 (updates HyperliquidExecutor::last_mids_!).
   venue.ws_steps.push_back({
       nullptr,
-      [&] {
-        clock.advance(1'000'000'000LL);
-        venue.mids["BTC"] = "64800.0";
-      },
+      [&] { clock.advance(1'000'000'000LL); },
       {WsPollResult::Status::Message,
        R"({"channel":"allMids","data":{"mids":{"BTC":"64800.0"}}})", ""},
   });
-  // Step 2: Advance clock past reconcile_ms and drop clearinghouse equity to $9,550
-  // (90% of $500 overall drawdown headroom > 70% trip threshold!).
+  // Step 2: After Step 1 drains, advance clock past reconcile_ms and drop clearinghouse equity
+  // to $9,550 while emitting a fresh live WS $64,800 mid (0ms age -> no REST mid refresh!).
   venue.ws_steps.push_back({
-      nullptr,
+      [&] { return ticks_seen.load(std::memory_order_acquire) >= 1; },
       [&] {
         venue.account_value = "9550.0";
         venue.positions[0].upnl = "-450.0";
@@ -858,8 +889,14 @@ TEST(HyperliquidSessionReplayTest, AdverseDrawdownTripsKillSwitchAndFlattensAtLi
   auto signer = HyperliquidSigner::from_hex_key(kTestPrivKey);
   ASSERT_TRUE(signer.has_value());
 
+  HyperliquidSessionCallbacks cbs;
+  cbs.on_telemetry = [&](const HyperliquidSessionSnapshot& s) {
+    ticks_seen.store(static_cast<int>(s.ticks), std::memory_order_release);
+    venue.cv.notify_all();
+  };
+
   HyperliquidSession session(make_test_runtime_cfg(), make_test_session_cfg(db.path, true),
-                             std::move(*signer), venue, &venue, clock);
+                             std::move(*signer), venue, &venue, clock, std::move(cbs));
   session.set_strategy_factory([](std::string_view, std::string_view, std::string_view asset) {
     return std::make_unique<AlwaysLongStrategy>(std::string(asset));
   });
@@ -996,6 +1033,71 @@ TEST(HyperliquidSessionReplayTest, RestFallbackModeSurvivesTransientOutageAndPer
   const auto cp = verify_j.last_snapshot("checkpoint");
   ASSERT_TRUE(cp.has_value());
   EXPECT_EQ(cp->equity, core::usdc(10000));
+}
+
+TEST(HyperliquidSessionReplayTest, OptimisticPositionMirrorBlocksSameBatchStackingAndFlattens) {
+  ScopedTempDb db("optimistic_mirror");
+  constexpr core::Nanos kBootNs = 1'798'196'400LL * 1'000'000'000LL;
+  AtomicFakeClock clock{kBootNs};
+  SimulatedHyperliquidVenue venue;
+  venue.account_value = "10000.0";
+  venue.mids["BTC"] = "60000.0";
+
+  std::atomic<bool> stop_req{false};
+  std::atomic<bool> kill_req{false};
+  std::atomic<bool> entry_filled{false};
+
+  // Arm kill_req right when the entry order returns Filled, BEFORE perform_reconcile() can run!
+  // On the very next tick in the same EventBus batch, trigger_manual_kill() must flatten the
+  // optimistically mirrored live position without stacking a second entry.
+  venue.on_exchange_post = [&](const std::string& action_type) {
+    if (action_type == "order" && !entry_filled.exchange(true, std::memory_order_acq_rel)) {
+      kill_req.store(true, std::memory_order_release);
+    }
+  };
+
+  // Deliver 3 rapid ticks back-to-back into a single EventBus batch right after WS connect.
+  venue.ws_steps.push_back({
+      nullptr,
+      [&] { clock.advance(100'000'000LL); },
+      {WsPollResult::Status::Message,
+       R"({"channel":"allMids","data":{"mids":{"BTC":"60000.0"}}})", ""},
+  });
+  venue.ws_steps.push_back({
+      nullptr,
+      [&] { clock.advance(100'000'000LL); },
+      {WsPollResult::Status::Message,
+       R"({"channel":"allMids","data":{"mids":{"BTC":"60005.0"}}})", ""},
+  });
+  venue.ws_steps.push_back({
+      nullptr,
+      [&] { clock.advance(100'000'000LL); },
+      {WsPollResult::Status::Message,
+       R"({"channel":"allMids","data":{"mids":{"BTC":"60010.0"}}})", ""},
+  });
+
+  auto signer = HyperliquidSigner::from_hex_key(kTestPrivKey);
+  ASSERT_TRUE(signer.has_value());
+
+  auto scfg = make_test_session_cfg(db.path, true);
+  scfg.reconcile_ms = 60000;
+
+  HyperliquidSession session(make_test_runtime_cfg(), scfg, std::move(*signer), venue, &venue,
+                             clock);
+  session.set_strategy_factory([](std::string_view, std::string_view, std::string_view asset) {
+    return std::make_unique<AlwaysLongStrategy>(std::string(asset));
+  });
+
+  const auto summary = session.run(stop_req, kill_req, []() { return std::string("batch_kill"); });
+  ASSERT_TRUE(summary.ok) << summary.error;
+  EXPECT_EQ(summary.intents_sent, 1)
+      << "back-to-back ticks in one batch must NEVER stack duplicate entries";
+  EXPECT_TRUE(summary.kill_switch_armed);
+  EXPECT_EQ(summary.final_state, app::AppState::Halted);
+  EXPECT_EQ(venue.clearinghouse_calls, 1)
+      << "kill triggered before any post-entry REST reconcile";
+  EXPECT_TRUE(venue.positions.empty())
+      << "flatten_all before REST reconcile must still close optimistically-mirrored live position";
 }
 
 }  // namespace

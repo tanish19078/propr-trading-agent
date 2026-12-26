@@ -41,7 +41,7 @@ if ($Target -ne "") {
 }
 
 Invoke-Checked "ctest ($BuildDir, -j $Jobs)" {
-  ctest --test-dir $BuildDir -j $Jobs --output-on-failure --no-tests=error
+  ctest --test-dir $BuildDir -j $Jobs --timeout 60 --output-on-failure --no-tests=error
 }
 
 Invoke-Checked "evals/run_evals.ps1" {

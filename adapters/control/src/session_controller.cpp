@@ -480,82 +480,95 @@ void SessionController::run_sim_loop_(StartSessionRequest req, std::string param
 void SessionController::run_hl_loop_(StartSessionRequest req,
                                      std::string params_path,
                                      std::string priv_hex) {
-  auto signer = venue::HyperliquidSigner::from_hex_key(priv_hex);
-  if (!signer.has_value()) {
-    push_event_("error", "Invalid private key: " + signer.error().message);
+  struct RunningResetGuard {
+    std::atomic<bool>& flag;
+    ~RunningResetGuard() { flag.store(false, std::memory_order_release); }
+  } running_guard{running_};
+
+  try {
+    auto signer = venue::HyperliquidSigner::from_hex_key(priv_hex);
+    if (!signer.has_value()) {
+      push_event_("error", "Invalid private key: " + signer.error().message);
+      std::lock_guard<std::mutex> sl(state_mu_);
+      tel_.app_state = "HALTED";
+      tel_.error_msg = signer.error().message;
+      ++telemetry_version_;
+      return;
+    }
+
+    venue::CurlHttpTransport http;
+    venue::TlsWsTransport ws;
+    core::SystemClock clock;
+
+    venue::HyperliquidSessionConfig scfg;
+    scfg.mainnet = req.mainnet;
+    scfg.allow_mainnet = allow_mainnet_;
+    scfg.dry_run = req.dry_run;
+    scfg.use_ws = true;
+    scfg.reconcile_ms = 10000;
+    scfg.account_address = env_or_empty("HYPERLIQUID_ACCOUNT_ADDRESS");
+    scfg.vault_address = env_or_empty("HYPERLIQUID_VAULT_ADDRESS");
+    scfg.assets = resolve_assets(req);
+    scfg.strategy_name = req.strategy;
+    scfg.params_path = std::move(params_path);
+
+    venue::HyperliquidSessionCallbacks cbs;
+    cbs.on_event = [this](std::string_view level, std::string_view msg) {
+      push_event_(std::string(level), std::string(msg));
+    };
+    cbs.on_telemetry = [this](const venue::HyperliquidSessionSnapshot& s) {
+      std::lock_guard<std::mutex> sl(state_mu_);
+      tel_.app_state = app::to_string(s.app_state);
+      tel_.kill_switch_armed =
+          s.kill_switch_armed || kill_req_.load(std::memory_order_acquire);
+      if (s.kill_switch_armed && !s.kill_reason.empty()) tel_.kill_reason = s.kill_reason;
+      tel_.ws_connected = s.ws_connected;
+      tel_.ws_reconnects = s.ws_reconnects;
+      tel_.ticks = s.ticks;
+      tel_.orders_sent = s.orders_sent;
+      tel_.fills = s.fills;
+      tel_.breakeven_moves = s.stops_amended;
+      if (tel_.initial_equity_micro == 0 && s.equity_micro > 0) {
+        tel_.initial_equity_micro = s.equity_micro;
+      }
+      tel_.equity_micro = s.equity_micro;
+      tel_.balance_micro = s.balance_micro;
+      tel_.hwm_micro = s.hwm_micro;
+      tel_.max_dd_micro = std::max(tel_.max_dd_micro, s.hwm_micro - s.equity_micro);
+      tel_.last_price_micro = s.primary_price_micro;
+      tel_.asset_prices_micro = s.asset_prices_micro;
+      tel_.open_positions.clear();
+      for (const auto& p : s.open_positions) {
+        tel_.open_positions.push_back({p.asset.base, std::string(core::to_string(p.side)),
+                                       p.quantity, p.entry_price, p.mark_price, p.unrealized_pnl});
+      }
+      if (s.equity_micro > 0 || s.primary_price_micro > 0) {
+        record_equity_point_(s.ticks, s.equity_micro, s.primary_price_micro);
+      }
+      ++telemetry_version_;
+    };
+
+    venue::HyperliquidSession session(cfg_, std::move(scfg), std::move(*signer), http, &ws, clock,
+                                      std::move(cbs));
+    const auto summary = session.run(stop_req_, kill_req_, [this]() {
+      std::lock_guard<std::mutex> sl(state_mu_);
+      return tel_.kill_reason;
+    });
+
+    if (!summary.ok && !summary.error.empty()) {
+      std::lock_guard<std::mutex> sl(state_mu_);
+      tel_.app_state = "HALTED";
+      tel_.error_msg = summary.error;
+      ++telemetry_version_;
+    }
+  } catch (const std::exception& e) {
+    QUICKTRADE_LOG_ERROR("Hyperliquid session terminated with exception: {}", e.what());
+    push_event_("error", std::string("Session exception: ") + e.what());
     std::lock_guard<std::mutex> sl(state_mu_);
     tel_.app_state = "HALTED";
-    tel_.error_msg = signer.error().message;
-    ++telemetry_version_;
-    running_.store(false, std::memory_order_release);
-    return;
-  }
-
-  venue::CurlHttpTransport http;
-  venue::TlsWsTransport ws;
-  core::SystemClock clock;
-
-  venue::HyperliquidSessionConfig scfg;
-  scfg.mainnet = req.mainnet;
-  scfg.allow_mainnet = allow_mainnet_;
-  scfg.dry_run = req.dry_run;
-  scfg.use_ws = true;
-  scfg.reconcile_ms = 10000;
-  scfg.account_address = env_or_empty("HYPERLIQUID_ACCOUNT_ADDRESS");
-  scfg.vault_address = env_or_empty("HYPERLIQUID_VAULT_ADDRESS");
-  scfg.assets = resolve_assets(req);
-  scfg.strategy_name = req.strategy;
-  scfg.params_path = std::move(params_path);
-
-  venue::HyperliquidSessionCallbacks cbs;
-  cbs.on_event = [this](std::string_view level, std::string_view msg) {
-    push_event_(std::string(level), std::string(msg));
-  };
-  cbs.on_telemetry = [this](const venue::HyperliquidSessionSnapshot& s) {
-    std::lock_guard<std::mutex> sl(state_mu_);
-    tel_.app_state = app::to_string(s.app_state);
-    tel_.kill_switch_armed = s.kill_switch_armed;
-    if (s.kill_switch_armed && !s.kill_reason.empty()) tel_.kill_reason = s.kill_reason;
-    tel_.ws_connected = s.ws_connected;
-    tel_.ws_reconnects = s.ws_reconnects;
-    tel_.ticks = s.ticks;
-    tel_.orders_sent = s.orders_sent;
-    tel_.fills = s.fills;
-    tel_.breakeven_moves = s.stops_amended;
-    if (tel_.initial_equity_micro == 0 && s.equity_micro > 0) {
-      tel_.initial_equity_micro = s.equity_micro;
-    }
-    tel_.equity_micro = s.equity_micro;
-    tel_.balance_micro = s.balance_micro;
-    tel_.hwm_micro = s.hwm_micro;
-    tel_.max_dd_micro = std::max(tel_.max_dd_micro, s.hwm_micro - s.equity_micro);
-    tel_.last_price_micro = s.primary_price_micro;
-    tel_.asset_prices_micro = s.asset_prices_micro;
-    tel_.open_positions.clear();
-    for (const auto& p : s.open_positions) {
-      tel_.open_positions.push_back({p.asset.base, std::string(core::to_string(p.side)),
-                                     p.quantity, p.entry_price, p.mark_price, p.unrealized_pnl});
-    }
-    if (s.equity_micro > 0 || s.primary_price_micro > 0) {
-      record_equity_point_(s.ticks, s.equity_micro, s.primary_price_micro);
-    }
-    ++telemetry_version_;
-  };
-
-  venue::HyperliquidSession session(cfg_, std::move(scfg), std::move(*signer), http, &ws, clock,
-                                    std::move(cbs));
-  const auto summary = session.run(stop_req_, kill_req_, [this]() {
-    std::lock_guard<std::mutex> sl(state_mu_);
-    return tel_.kill_reason;
-  });
-
-  if (!summary.ok && !summary.error.empty()) {
-    std::lock_guard<std::mutex> sl(state_mu_);
-    tel_.app_state = "HALTED";
-    tel_.error_msg = summary.error;
+    tel_.error_msg = e.what();
     ++telemetry_version_;
   }
-  running_.store(false, std::memory_order_release);
 }
 #endif
 

@@ -39,7 +39,7 @@ else
 fi
 
 echo "==> ctest (${BUILD_DIR}, -j${JOBS})"
-ctest --test-dir "${BUILD_DIR}" -j"${JOBS}" --output-on-failure --no-tests=error
+ctest --test-dir "${BUILD_DIR}" -j"${JOBS}" --timeout 60 --output-on-failure --no-tests=error
 
 echo "==> evals/run_evals.sh"
 ./evals/run_evals.sh

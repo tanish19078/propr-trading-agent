@@ -1,5 +1,7 @@
 #include "quicktrade/venue/hyperliquid_session.h"
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <chrono>
 #include <map>
@@ -275,6 +277,16 @@ HyperliquidSessionSummary HyperliquidSession::run(
           R"({"field":"open_orders","orphan_count":)" + std::to_string(open_orders->size()) + "}");
       if (!session_cfg_.dry_run) {
         const auto crep = exec.cancel_all();
+        if (crep.status != schemas::v1::ExecutionStatusV1::Cancelled) {
+          summary.error = "failed to sweep " + std::to_string(open_orders->size()) +
+                          " startup orphan open order(s): " + crep.detail;
+          QUICKTRADE_LOG_ERROR("reconcile: {}", summary.error);
+          sm.transition(app::AppState::Halted);
+          summary.final_state = sm.state();
+          emit_event("error", summary.error);
+          emit_telemetry(0, false, 0, 0, 0, 0, nullptr);
+          return summary;
+        }
         summary.orphan_orders_swept = static_cast<int>(open_orders->size());
         QUICKTRADE_LOG_INFO("reconcile: swept orphan open orders (status={} detail={})",
                             static_cast<int>(crep.status), crep.detail);
@@ -413,6 +425,36 @@ HyperliquidSessionSummary HyperliquidSession::run(
   }
   engine.restore_loss_streak(wal_recovery.consecutive_losses, wal_recovery.last_loss_ns);
 
+  // Map venue 128-bit hex cloids back to raw WAL ULIDs so OrderManager::reconcile_unresolved
+  // (which remains venue-agnostic in quicktrade_core) can match live Hyperliquid orders.
+  if (!live_order_ids.empty()) {
+    for (const auto& rec : wal_recovery.unresolved_intents) {
+      if (!rec.intent_uuid.empty() && live_order_ids.contains(cloid_from_id(rec.intent_uuid))) {
+        live_order_ids.insert(rec.intent_uuid);
+      }
+      if (!rec.order_group_id.empty() &&
+          live_order_ids.contains(cloid_from_id(rec.order_group_id))) {
+        live_order_ids.insert(rec.order_group_id);
+      }
+      if (!rec.intent_ids_json.empty()) {
+        try {
+          const auto j = nlohmann::json::parse(rec.intent_ids_json);
+          if (j.is_object()) {
+            for (auto it = j.begin(); it != j.end(); ++it) {
+              if (it->is_string()) {
+                const std::string raw_id = it->get<std::string>();
+                if (!raw_id.empty() && live_order_ids.contains(cloid_from_id(raw_id))) {
+                  live_order_ids.insert(raw_id);
+                }
+              }
+            }
+          }
+        } catch (const std::exception&) {
+        }
+      }
+    }
+  }
+
   exec::OrderManager order_manager(exec, journal, sm, clock_, secret);
   const auto rec_sum = order_manager.reconcile_unresolved(live_order_ids);
   summary.wal_reconciled_live = static_cast<int>(rec_sum.reconciled_live);
@@ -463,22 +505,24 @@ HyperliquidSessionSummary HyperliquidSession::run(
   // 4. Shared risk/strategy/reconcile helpers used identically in WS and REST modes.
   strategy::MarketSnapshot snap;
   core::Nanos last_good_tick_ns = clock_.now_ns();
+  bool saw_tick_since_connect = false;
   core::Nanos next_day_ns = core::Clock::next_utc_midnight_ns(last_good_tick_ns);
   std::uint64_t ticks_processed = 0;
   int intents_sent = 0;
   int fills = 0;
   int stops_amended = 0;
   std::unordered_set<std::string> sync_filled_oids;
+  constexpr std::size_t kMaxSyncFilledOids = 4096;
   bool need_reconcile = false;
   bool halted = false;
 
   auto trigger_manual_kill = [&]() -> bool {
     if (!kill_req.load(std::memory_order_acquire)) return false;
-    const std::string reason =
-        (kill_reason_fn && !kill_reason_fn().empty()) ? kill_reason_fn() : "manual_halt";
+    std::string reason = kill_reason_fn ? kill_reason_fn() : std::string{};
+    if (reason.empty()) reason = "manual_halt";
     kill.force_arm(schemas::v1::KillSwitchReasonV1::ManualHalt, reason);
     journal.write_event(clock_.now_ns(), "kill_switch_trip",
-                        R"({"detail":")" + reason + R"("})");
+                        nlohmann::json{{"detail", reason}}.dump());
     sm.transition(app::AppState::Flattening);
     order_manager.flatten_all(account);
     sm.transition(app::AppState::Halted);
@@ -511,7 +555,7 @@ HyperliquidSessionSummary HyperliquidSession::run(
     if (trip) {
       QUICKTRADE_LOG_ERROR("KILL SWITCH TRIPPED ({}) -> FLATTENING", trip->detail);
       journal.write_event(trip->at_ns, "kill_switch_trip",
-                          R"({"detail":")" + trip->detail + R"("})");
+                          nlohmann::json{{"detail", trip->detail}}.dump());
       sm.transition(app::AppState::Flattening);
       order_manager.flatten_all(account);
       sm.transition(app::AppState::Halted);
@@ -565,7 +609,8 @@ HyperliquidSessionSummary HyperliquidSession::run(
     }
 
     const auto sit = strategies.find(coin);
-    if (sit != strategies.end() && sm.allows_new_entries() && !account.has_open_position(coin)) {
+    if (sit != strategies.end() && !need_reconcile && sm.allows_new_entries() &&
+        !account.has_open_position(coin)) {
       if (auto intent = sit->second->on_market(snap)) {
         if (intent->intent_uuid.empty()) intent->intent_uuid = ulid.next();
         auto decision = engine.evaluate(*intent);
@@ -584,7 +629,8 @@ HyperliquidSessionSummary HyperliquidSession::run(
           if (rep.status == schemas::v1::ExecutionStatusV1::Filled ||
               rep.status == schemas::v1::ExecutionStatusV1::PartiallyFilled) {
             ++fills;
-            if (rep.detail.rfind("oid=", 0) == 0 && rep.detail.size() > 4) {
+            if (session_cfg_.use_ws && rep.detail.rfind("oid=", 0) == 0 && rep.detail.size() > 4) {
+              if (sync_filled_oids.size() >= kMaxSyncFilledOids) sync_filled_oids.clear();
               sync_filled_oids.insert(rep.detail.substr(4));
             }
             const auto pos_side = (cmd.position_side == "short") ? core::PositionSide::Short
@@ -596,11 +642,23 @@ HyperliquidSessionSummary HyperliquidSession::run(
                 (cmd.stop_intent_id.has_value() && !cmd.stop_intent_id->empty())
                     ? cloid_from_id(*cmd.stop_intent_id)
                     : std::string{};
+            // Optimistically mirror the filled position into Account immediately so subsequent
+            // ticks in the same batch cannot stack duplicates and an emergency flatten_all()
+            // before the next REST reconcile still sees and closes this live position.
+            account::Position opt_pos;
+            opt_pos.id = core::PositionId{"hl-" + coin};
+            opt_pos.asset = core::Asset{coin};
+            opt_pos.side = pos_side;
+            opt_pos.quantity = rep.filled_quantity_nano;
+            opt_pos.entry_price = entry_px;
+            opt_pos.mark_price = mid_micro;
+            if (cmd.stop_trigger_price_micro.has_value()) {
+              opt_pos.stop_price = *cmd.stop_trigger_price_micro;
+            }
+            account.upsert_position(std::move(opt_pos));
+
             trail.register_position(coin, pos_side, rep.filled_quantity_nano, entry_px,
                                     cmd.stop_trigger_price_micro.value_or(0), 0, sl_cloid);
-            if (cmd.stop_trigger_price_micro.has_value()) {
-              account.set_position_stop(coin, *cmd.stop_trigger_price_micro);
-            }
             persist_trail_if_dirty(now_ns);
             need_reconcile = true;
           } else {
@@ -625,35 +683,64 @@ HyperliquidSessionSummary HyperliquidSession::run(
         ch->open_positions > 0 || !trail.empty() || event_triggered ||
         sm.state() == app::AppState::Blind ||
         (now_ns - last_open_orders_sweep_ns) >= kFlatOpenOrderSweepNs;
+    live_stops_by_coin.clear();
     if (need_open_orders) {
       last_open_orders_sweep_ns = now_ns;
       if (auto open_det = exec.fetch_open_orders_detailed(); open_det.has_value()) {
-        live_stops_by_coin.clear();
         for (const auto& o : *open_det) {
           if (is_stop_trigger_order(o)) {
             live_stops_by_coin[o.coin] = o;
           }
         }
+        if (ch->open_positions == 0 && !open_det->empty()) {
+          QUICKTRADE_LOG_WARN("reconcile: {} orphan open order(s) found while flat",
+                              open_det->size());
+          journal.write_event(now_ns, "reconcile_divergence",
+                              R"({"field":"open_orders","orphan_count":)" +
+                                  std::to_string(open_det->size()) + "}");
+          if (!session_cfg_.dry_run) {
+            const auto crep = exec.cancel_all();
+            if (crep.status == schemas::v1::ExecutionStatusV1::Cancelled) {
+              summary.orphan_orders_swept += static_cast<int>(open_det->size());
+              live_stops_by_coin.clear();
+              emit_event("warn", "Swept " + std::to_string(open_det->size()) +
+                                     " runtime orphan open order(s)");
+            } else {
+              QUICKTRADE_LOG_ERROR("reconcile: failed to sweep runtime orphan orders: {}",
+                                   crep.detail);
+            }
+          }
+        }
+      } else {
+        QUICKTRADE_LOG_WARN("periodic frontendOpenOrders fetch failed: {}",
+                            open_det.error().message);
       }
-    } else {
-      live_stops_by_coin.clear();
     }
 
     sync_trail_and_account_stops(/*persist_blob=*/true);
     maybe_write_checkpoint(now_ns);
-    ++consecutive_clean_reconciles;
 
-    const core::Nanos cur_silence_ms = (clock_.now_ns() - last_good_tick_ns) / 1'000'000LL;
-    if (feed_healthy && cur_silence_ms < runtime_cfg_.limits.ws_blind_mode_after_ms &&
-        sm.state() == app::AppState::Blind && consecutive_clean_reconciles >= 2) {
-      QUICKTRADE_LOG_INFO("reconcile clean ({}x) -> recovering BLIND -> LIVE",
-                          consecutive_clean_reconciles);
-      sm.transition(app::AppState::Live);
-      ++summary.blind_recoveries;
-      emit_event("ok", "Reconcile clean -> recovered BLIND -> LIVE");
+    // Evaluate KillSwitch on freshly reconciled equity BEFORE considering BLIND -> LIVE recovery.
+    if (check_kill_and_midnight(now_ns)) {
+      return true;
     }
 
-    (void)check_kill_and_midnight(now_ns);
+    const core::Nanos cur_silence_ms = (clock_.now_ns() - last_good_tick_ns) / 1'000'000LL;
+    const bool has_fresh_post_connect_tick = !session_cfg_.use_ws || saw_tick_since_connect;
+    if (feed_healthy && has_fresh_post_connect_tick &&
+        cur_silence_ms < runtime_cfg_.limits.ws_blind_mode_after_ms) {
+      ++consecutive_clean_reconciles;
+      if (sm.state() == app::AppState::Blind && consecutive_clean_reconciles >= 2) {
+        QUICKTRADE_LOG_INFO("reconcile clean ({}x) -> recovering BLIND -> LIVE",
+                            consecutive_clean_reconciles);
+        sm.transition(app::AppState::Live);
+        ++summary.blind_recoveries;
+        emit_event("ok", "Reconcile clean -> recovered BLIND -> LIVE");
+      }
+    } else {
+      consecutive_clean_reconciles = 0;
+    }
+
     return true;
   };
 
@@ -673,6 +760,7 @@ HyperliquidSessionSummary HyperliquidSession::run(
     feed.start();
 
     bool ws_connected = false;
+    bool ever_connected = false;
     int consecutive_clean_reconciles = 0;
     const core::Nanos reconcile_ns =
         static_cast<core::Nanos>(std::max(100, session_cfg_.reconcile_ms)) * 1'000'000LL;
@@ -699,6 +787,7 @@ HyperliquidSessionSummary HyperliquidSession::run(
                   using T = std::decay_t<decltype(e)>;
                   if constexpr (std::is_same_v<T, schemas::v1::WsStatusV1>) {
                     ws_connected = e.connected;
+                    saw_tick_since_connect = false;
                     batch_dirty = true;
                     if (!e.connected) {
                       consecutive_clean_reconciles = 0;
@@ -709,12 +798,14 @@ HyperliquidSessionSummary HyperliquidSession::run(
                         emit_event("warn", "WebSocket disconnected -> BLIND");
                       }
                     } else {
-                      last_good_tick_ns = clock_.now_ns();
-                      need_reconcile = true;
+                      if (ever_connected || sm.state() == app::AppState::Blind) {
+                        need_reconcile = true;
+                      }
+                      ever_connected = true;
                       emit_event("ok", "WebSocket connected (" + feed.url() + ")");
                     }
                   } else if constexpr (std::is_same_v<T, schemas::v1::FillV1>) {
-                    if (e.order_id.empty() || sync_filled_oids.erase(e.order_id) == 0) {
+                    if (e.order_id.empty() || !sync_filled_oids.contains(e.order_id)) {
                       ++fills;
                     }
                     batch_dirty = true;
@@ -735,7 +826,7 @@ HyperliquidSessionSummary HyperliquidSession::run(
                                         e.asset_base, e.side, e.oid, e.status);
                     if (e.reduce_only && e.oid > 0 && e.status == "open") {
                       if (const auto ts = trail.get(e.asset_base); ts.has_value()) {
-                        if (ts->sl_cloid.empty() || e.cloid == ts->sl_cloid) {
+                        if (!ts->sl_cloid.empty() && e.cloid == ts->sl_cloid) {
                           trail.set_sl_oid(e.asset_base, e.oid, e.cloid);
                         }
                       }
@@ -751,6 +842,7 @@ HyperliquidSessionSummary HyperliquidSession::run(
                     exec.update_mid(e.base, e.mark_micro, e.at_ns);
                     if (strategies.find(e.base) != strategies.end()) {
                       last_good_tick_ns = e.at_ns;
+                      saw_tick_since_connect = true;
                       batch_dirty = true;
                       if (on_price_tick(e.base, e.mark_micro, e.at_ns)) {
                         halted = true;
@@ -847,6 +939,11 @@ HyperliquidSessionSummary HyperliquidSession::run(
       }
 
       last_good_tick_ns = now_ns;
+      if (dry_run_shadow_equity && sm.state() == app::AppState::Blind) {
+        sm.transition(app::AppState::Live);
+        ++summary.blind_recoveries;
+        emit_event("ok", "REST ticks resumed -> recovered BLIND -> LIVE");
+      }
       if (!dry_run_shadow_equity &&
           (need_reconcile || polls % reconcile_every == 0 || sm.state() == app::AppState::Blind)) {
         const bool event_triggered = need_reconcile;

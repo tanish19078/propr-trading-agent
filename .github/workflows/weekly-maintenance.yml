@@ -60,8 +60,19 @@ jobs:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:abort_on_error=1
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: |
+          for bin in \
+            build-asan/tests/test_kill_switch_drill \
+            build-asan/tests/test_simulator_drill \
+            build-asan/tests/test_strategy_sim \
+            build-asan/tests/test_hyperliquid \
+            build-asan/tests/test_hyperliquid_ws \
+            build-asan/tests/test_hyperliquid_session_replay \
+            build-asan/tests/test_control_server; do
+            test -x "${bin}" || { echo "Missing required test binary: ${bin}" >&2; exit 1; }
+          done
           ctest --test-dir build-asan \
             --parallel "$(nproc)" \
+            --timeout 60 \
             --repeat until-fail:3 \
             --output-on-failure \
             --no-tests=error
@@ -112,7 +123,17 @@ jobs:
       - name: Build & run full Release LTO verification
         run: |
           cmake --build build-release -j$(nproc)
-          ctest --test-dir build-release --parallel "$(nproc)" --output-on-failure --no-tests=error
+          for bin in \
+            build-release/tests/test_kill_switch_drill \
+            build-release/tests/test_simulator_drill \
+            build-release/tests/test_strategy_sim \
+            build-release/tests/test_hyperliquid \
+            build-release/tests/test_hyperliquid_ws \
+            build-release/tests/test_hyperliquid_session_replay \
+            build-release/tests/test_control_server; do
+            test -x "${bin}" || { echo "Missing required test binary: ${bin}" >&2; exit 1; }
+          done
+          ctest --test-dir build-release --parallel "$(nproc)" --timeout 60 --output-on-failure --no-tests=error
           ./build-release/apps/agent/quicktrade_agent --bench
           ./build-release/apps/agent/quicktrade_agent --sim --assets BTC,ETH,SOL --ticks 1200 --seed 7 --strategy adaptive
           ./build-release/apps/backtest/quicktrade_backtest --gen-sample 2000 /tmp/qt_weekly.csv
