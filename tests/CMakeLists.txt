@@ -46,6 +46,11 @@ if(TARGET quicktrade_hyperliquid)
   target_link_libraries(test_hyperliquid_ws PRIVATE quicktrade_hyperliquid GTest::gtest GTest::gtest_main)
   target_include_directories(test_hyperliquid_ws PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   gtest_discover_tests(test_hyperliquid_ws)
+
+  add_executable(test_hyperliquid_session_replay integration/test_hyperliquid_session_replay.cpp ${TEST_FAKES_HEADERS})
+  target_link_libraries(test_hyperliquid_session_replay PRIVATE quicktrade_hyperliquid GTest::gtest GTest::gtest_main)
+  target_include_directories(test_hyperliquid_session_replay PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  gtest_discover_tests(test_hyperliquid_session_replay)
 endif()
 
 if(TARGET quicktrade_control)
