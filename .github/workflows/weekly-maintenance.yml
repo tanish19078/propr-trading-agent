@@ -1,0 +1,120 @@
+name: weekly-maintenance
+
+on:
+  schedule:
+    # Mondays 03:00 UTC: sanitizer, flake-stress, evals, and full LTO smoke sweep.
+    - cron: '0 3 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: weekly-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  asan-ubsan-flake-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies (cached)
+        uses: awalsh128/cache-apt-pkgs-action@v2
+        with:
+          packages: >-
+            ninja-build
+            nlohmann-json3-dev
+            libyaml-cpp-dev
+            libspdlog-dev
+            libfmt-dev
+            libgtest-dev
+            libsqlite3-dev
+            libcurl4-openssl-dev
+            libssl-dev
+          version: 1.0-${{ env.ImageOS }}-${{ env.ImageVersion }}
+
+      - name: Cache FetchContent sources
+        id: fc-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ github.workspace }}/.fc-cache/sqlitecpp-src
+            ${{ github.workspace }}/.fc-cache/concurrentqueue-src
+          key: fc-${{ runner.os }}-${{ hashFiles('CMakeLists.txt') }}
+
+      - name: Configure (Debug + ASan/UBSan + -Werror)
+        run: |
+          FC_ARGS="-DFETCHCONTENT_BASE_DIR=${{ github.workspace }}/.fc-cache"
+          if [ "${{ steps.fc-cache.outputs.cache-hit }}" = "true" ]; then
+            FC_ARGS="${FC_ARGS} -DFETCHCONTENT_UPDATES_DISCONNECTED=ON"
+          fi
+          cmake --preset debug-asan \
+            -DQUICKTRADE_SANITIZERS=ON \
+            -DQUICKTRADE_NATIVE_ARCH=OFF \
+            ${FC_ARGS}
+
+      - name: Build (Debug + ASan/UBSan)
+        run: cmake --build build-asan -j$(nproc)
+
+      - name: Run full CTest 3x repeat under ASan/UBSan (flake & race gate)
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:abort_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          ctest --test-dir build-asan \
+            --parallel "$(nproc)" \
+            --repeat until-fail:3 \
+            --output-on-failure \
+            --no-tests=error
+
+      - name: Recurring-failure invariant evals (self-test)
+        run: ./evals/run_evals.sh --self-test
+
+  lto-release-full-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies (cached)
+        uses: awalsh128/cache-apt-pkgs-action@v2
+        with:
+          packages: >-
+            ninja-build
+            nlohmann-json3-dev
+            libyaml-cpp-dev
+            libspdlog-dev
+            libfmt-dev
+            libgtest-dev
+            libsqlite3-dev
+            libcurl4-openssl-dev
+            libssl-dev
+          version: 1.0-${{ env.ImageOS }}-${{ env.ImageVersion }}
+
+      - name: Cache FetchContent sources
+        id: fc-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ github.workspace }}/.fc-cache/sqlitecpp-src
+            ${{ github.workspace }}/.fc-cache/concurrentqueue-src
+          key: fc-${{ runner.os }}-${{ hashFiles('CMakeLists.txt') }}
+
+      - name: Configure (Release + LTO + -Werror)
+        run: |
+          FC_ARGS="-DFETCHCONTENT_BASE_DIR=${{ github.workspace }}/.fc-cache"
+          if [ "${{ steps.fc-cache.outputs.cache-hit }}" = "true" ]; then
+            FC_ARGS="${FC_ARGS} -DFETCHCONTENT_UPDATES_DISCONNECTED=ON"
+          fi
+          cmake --preset release \
+            -DQUICKTRADE_NATIVE_ARCH=OFF \
+            ${FC_ARGS}
+
+      - name: Build & run full Release LTO verification
+        run: |
+          cmake --build build-release -j$(nproc)
+          ctest --test-dir build-release --parallel "$(nproc)" --output-on-failure --no-tests=error
+          ./build-release/apps/agent/quicktrade_agent --bench
+          ./build-release/apps/agent/quicktrade_agent --sim --assets BTC,ETH,SOL --ticks 1200 --seed 7 --strategy adaptive
+          ./build-release/apps/backtest/quicktrade_backtest --gen-sample 2000 /tmp/qt_weekly.csv
+          ./build-release/apps/backtest/quicktrade_backtest --compare-all --walk-forward 4 --funding-ppm 13 --data /tmp/qt_weekly.csv
+          rm -f /tmp/qt_weekly.csv
