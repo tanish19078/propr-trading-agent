@@ -864,24 +864,12 @@ TEST(HyperliquidSessionReplayTest, AdverseDrawdownTripsKillSwitchAndFlattensAtLi
 
   std::atomic<bool> stop_req{false};
   std::atomic<bool> kill_req{false};
-  std::atomic<int> ticks_seen{0};
+  std::atomic<bool> injected_drawdown{false};
 
-  // Step 1: Stream live WS allMids moving BTC +8% to $64,800 (updates HyperliquidExecutor::last_mids_!).
+  // Stream live WS allMids moving BTC +8% to $64,800 (updates HyperliquidExecutor::last_mids_!).
   venue.ws_steps.push_back({
       nullptr,
       [&] { clock.advance(1'000'000'000LL); },
-      {WsPollResult::Status::Message,
-       R"({"channel":"allMids","data":{"mids":{"BTC":"64800.0"}}})", ""},
-  });
-  // Step 2: After Step 1 drains, advance clock past reconcile_ms and drop clearinghouse equity
-  // to $9,550 while emitting a fresh live WS $64,800 mid (0ms age -> no REST mid refresh!).
-  venue.ws_steps.push_back({
-      [&] { return ticks_seen.load(std::memory_order_acquire) >= 1; },
-      [&] {
-        venue.account_value = "9550.0";
-        venue.positions[0].upnl = "-450.0";
-        clock.advance(11'000'000'000LL);
-      },
       {WsPollResult::Status::Message,
        R"({"channel":"allMids","data":{"mids":{"BTC":"64800.0"}}})", ""},
   });
@@ -889,14 +877,26 @@ TEST(HyperliquidSessionReplayTest, AdverseDrawdownTripsKillSwitchAndFlattensAtLi
   auto signer = HyperliquidSigner::from_hex_key(kTestPrivKey);
   ASSERT_TRUE(signer.has_value());
 
+  auto scfg = make_test_session_cfg(db.path, true);
+  scfg.reconcile_ms = 2000;
+
   HyperliquidSessionCallbacks cbs;
   cbs.on_telemetry = [&](const HyperliquidSessionSnapshot& s) {
-    ticks_seen.store(static_cast<int>(s.ticks), std::memory_order_release);
-    venue.cv.notify_all();
+    // Once the live WS $64,800 tick is processed, inject clearinghouse drawdown and advance
+    // clock on the session thread by +2.5s (>= 2s reconcile_ms, << 5s mid staleness limit!)
+    // so perform_reconcile trips KillSwitch while the live WS $64,800 mid is strictly fresh.
+    if (s.ticks >= 1 && !injected_drawdown.exchange(true, std::memory_order_acq_rel)) {
+      {
+        std::lock_guard<std::mutex> lock(venue.mu);
+        venue.account_value = "9550.0";
+        if (!venue.positions.empty()) venue.positions[0].upnl = "-450.0";
+      }
+      clock.advance(2'500'000'000LL);
+    }
   };
 
-  HyperliquidSession session(make_test_runtime_cfg(), make_test_session_cfg(db.path, true),
-                             std::move(*signer), venue, &venue, clock, std::move(cbs));
+  HyperliquidSession session(make_test_runtime_cfg(), scfg, std::move(*signer), venue, &venue,
+                             clock, std::move(cbs));
   session.set_strategy_factory([](std::string_view, std::string_view, std::string_view asset) {
     return std::make_unique<AlwaysLongStrategy>(std::string(asset));
   });

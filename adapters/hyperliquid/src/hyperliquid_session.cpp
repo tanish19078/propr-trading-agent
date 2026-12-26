@@ -863,7 +863,7 @@ HyperliquidSessionSummary HyperliquidSession::run(
         emit_telemetry(ticks_processed, ws_connected, feed.reconnects(), intents_sent, fills,
                        stops_amended, &kill);
       }
-      if (halted) break;
+      if (halted || trigger_manual_kill()) break;
 
       const core::Nanos now_ns = clock_.now_ns();
       const core::Nanos silence_ms = (now_ns - last_good_tick_ns) / 1'000'000LL;
